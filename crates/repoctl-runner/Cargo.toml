@@ -1,0 +1,21 @@
+[package]
+name = "repoctl-runner"
+description = "Affected analysis, CI matrix, and task execution services for repoctl."
+categories = ["development-tools"]
+keywords = ["monorepo", "ci", "tasks"]
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+documentation.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+camino.workspace = true
+repoctl-core.workspace = true
+repoctl-engine.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
