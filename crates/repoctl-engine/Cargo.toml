@@ -1,0 +1,23 @@
+[package]
+name = "repoctl-engine"
+description = "Discovery, graph construction, and policy evaluation services for repoctl."
+categories = ["development-tools"]
+keywords = ["monorepo", "graph", "policy"]
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+documentation.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+camino.workspace = true
+cargo_metadata.workspace = true
+globset.workspace = true
+ignore.workspace = true
+repoctl-core.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
