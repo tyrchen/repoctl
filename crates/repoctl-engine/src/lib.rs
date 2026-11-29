@@ -27,6 +27,7 @@ pub use local_inspectors::{
 pub use policy::{
     CrossAppDependencyRule, FoundationPublicClientOnlyRule, FrameworkFacadeOnlyRule,
     GeneratedCodeReadonlyRule, HighRiskIacRule, PolicyEngine, ProjectKindDependencyRule,
+    TaskPrerequisiteRule,
 };
 
 /// Default engine wiring for phase 0-3 repoctl behavior.

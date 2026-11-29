@@ -160,45 +160,9 @@ fn append_task_dependency(
     toolchain_adapters: &[Arc<dyn ToolchainAdapter>],
     state: &mut TaskPlanState,
 ) -> Result<(), RepoctlError> {
-    let project = snapshot.project(&dependency.project).ok_or_else(|| {
-        RepoctlError::diagnostic(
-            Diagnostic::error(
-                "task.dependency_project_missing",
-                format!(
-                    "task prerequisite references missing project `{}`",
-                    dependency.project
-                ),
-            )
-            .with_project(dependency.project.as_str()),
-        )
-    })?;
-    let task_commands = project.tasks.get(&dependency.task).ok_or_else(|| {
-        RepoctlError::diagnostic(
-            Diagnostic::error(
-                "task.dependency_task_missing",
-                format!(
-                    "task prerequisite references missing task `{}`",
-                    dependency.task
-                ),
-            )
-            .with_project(project.name.as_str()),
-        )
-    })?;
-    let task_command = task_commands
-        .iter()
-        .find(|command| command.workspace == dependency.workspace)
-        .ok_or_else(|| {
-            RepoctlError::diagnostic(
-                Diagnostic::error(
-                    "task.dependency_workspace_missing",
-                    format!(
-                        "task prerequisite references missing workspace `{}`",
-                        dependency.workspace
-                    ),
-                )
-                .with_project(project.name.as_str()),
-            )
-        })?;
+    let (project, task_command) = snapshot
+        .resolve_task_dependency(dependency)
+        .map_err(RepoctlError::diagnostic)?;
     append_task_command_with_dependencies(
         snapshot,
         project,

@@ -1675,6 +1675,58 @@ impl RepoSnapshot {
     pub fn project(&self, name: &ProjectName) -> Option<&ProjectManifest> {
         self.projects.iter().find(|project| &project.name == name)
     }
+
+    /// Resolves a task prerequisite to the project and task command it names.
+    ///
+    /// Task planning and graph validation share this check, so a prerequisite that
+    /// passes validation always resolves when tasks are planned.
+    ///
+    /// # Errors
+    ///
+    /// Returns `task.dependency_project_missing`, `task.dependency_task_missing` or
+    /// `task.dependency_workspace_missing` when the referenced project, task or
+    /// workspace command does not exist.
+    pub fn resolve_task_dependency(
+        &self,
+        dependency: &TaskDependency,
+    ) -> Result<(&ProjectManifest, &TaskCommand), Diagnostic> {
+        let project = self.project(&dependency.project).ok_or_else(|| {
+            Diagnostic::error(
+                "task.dependency_project_missing",
+                format!(
+                    "task prerequisite references missing project `{}`",
+                    dependency.project
+                ),
+            )
+            .with_project(dependency.project.as_str())
+        })?;
+        let task_commands = project.tasks.get(&dependency.task).ok_or_else(|| {
+            Diagnostic::error(
+                "task.dependency_task_missing",
+                format!(
+                    "task prerequisite references missing task `{}` in project `{}`",
+                    dependency.task, project.name
+                ),
+            )
+            .with_project(project.name.as_str())
+        })?;
+        let task_command = task_commands
+            .iter()
+            .find(|command| command.workspace == dependency.workspace)
+            .ok_or_else(|| {
+                Diagnostic::error(
+                    "task.dependency_workspace_missing",
+                    format!(
+                        "task prerequisite references missing workspace `{}` for task `{}` in \
+                         project `{}`",
+                        dependency.workspace, dependency.task, project.name
+                    ),
+                )
+                .with_project(project.name.as_str())
+                .with_workspace(dependency.workspace.as_str())
+            })?;
+        Ok((project, task_command))
+    }
 }
 
 /// Request to discover a repository.
