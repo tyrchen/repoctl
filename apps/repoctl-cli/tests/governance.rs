@@ -401,6 +401,99 @@ fn test_should_reject_cycles_and_missing_prerequisites() -> TestResult {
     Ok(())
 }
 
+fn prerequisite(project: &str, workspace: &str, task: &str) -> String {
+    format!(
+        "        - project: {project}\n          workspace: {workspace}\n          task: {task}\n"
+    )
+}
+
+fn app_with_prerequisites(root: &Path, prerequisites: &[String]) -> TestResult {
+    app(
+        root,
+        &format!(
+            "tasks:\n  prepare:\n    - workspace: api\n      command: python3 prepare.py\n  \
+             check:\n    - workspace: api\n      command: python3 check.py\n      depends_on:\n{}",
+            prerequisites.concat()
+        ),
+    )
+}
+
+fn validation_codes(root: &Path) -> Result<(bool, Vec<String>), Box<dyn Error>> {
+    let output = cli(root, &["graph", "validate"])?;
+    let codes = json(&output)?["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|diagnostic| diagnostic["code"].as_str().map(str::to_string))
+        .collect();
+    Ok((output.status.success(), codes))
+}
+
+#[test]
+fn test_should_reject_each_dangling_prerequisite_in_graph_validate() -> TestResult {
+    let cases = [
+        (
+            prerequisite("apps.removed", "api", "prepare"),
+            "task.dependency_project_missing",
+        ),
+        (
+            prerequisite("apps.catalog", "api", "missing"),
+            "task.dependency_task_missing",
+        ),
+        (
+            prerequisite("apps.catalog", "web", "prepare"),
+            "task.dependency_workspace_missing",
+        ),
+    ];
+    for (dependency, code) in cases {
+        let temp = fixture()?;
+        app_with_prerequisites(temp.path(), &[dependency])?;
+        let (success, codes) = validation_codes(temp.path())?;
+        assert!(!success, "{code} must fail graph validate");
+        assert_eq!(codes, vec![code.to_string()]);
+    }
+    Ok(())
+}
+
+#[test]
+fn test_should_report_every_dangling_prerequisite_in_graph_validate() -> TestResult {
+    let temp = fixture()?;
+    app_with_prerequisites(
+        temp.path(),
+        &[
+            prerequisite("apps.catalog", "api", "prepare"),
+            prerequisite("apps.removed", "api", "prepare"),
+            prerequisite("apps.catalog", "api", "missing"),
+            prerequisite("apps.catalog", "web", "prepare"),
+        ],
+    )?;
+    let (success, mut codes) = validation_codes(temp.path())?;
+    codes.sort();
+    assert!(!success);
+    assert_eq!(
+        codes,
+        vec![
+            "task.dependency_project_missing",
+            "task.dependency_task_missing",
+            "task.dependency_workspace_missing",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn test_should_accept_resolvable_prerequisites_in_graph_validate() -> TestResult {
+    let temp = fixture()?;
+    app_with_prerequisites(
+        temp.path(),
+        &[prerequisite("apps.catalog", "api", "prepare")],
+    )?;
+    let (success, codes) = validation_codes(temp.path())?;
+    assert!(success, "{codes:?}");
+    assert!(codes.is_empty(), "{codes:?}");
+    Ok(())
+}
+
 #[test]
 fn test_should_run_independent_ready_nodes_concurrently() -> TestResult {
     let temp = fixture()?;

@@ -1,6 +1,6 @@
 //! Boundary policy rules.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use repoctl_core::{
@@ -31,6 +31,7 @@ impl Default for PolicyEngine {
                 Box::new(FoundationPublicClientOnlyRule),
                 Box::new(GeneratedCodeReadonlyRule),
                 Box::new(HighRiskIacRule),
+                Box::new(TaskPrerequisiteRule),
             ],
         }
     }
@@ -305,6 +306,54 @@ impl PolicyRule for HighRiskIacRule {
                 .with_path(changed_file.as_str())
                 .with_help(format!("required reviewers: {}", reviewers.join(", "))),
             );
+        }
+        Ok(diagnostics)
+    }
+}
+
+/// Denies task prerequisites that reference a missing project, task or workspace command.
+///
+/// Reports every dangling prerequisite with the codes task planning uses, through the
+/// shared [`RepoSnapshot::resolve_task_dependency`] check.
+#[derive(Clone, Debug, Default)]
+pub struct TaskPrerequisiteRule;
+
+impl PolicyRule for TaskPrerequisiteRule {
+    fn name(&self) -> &'static str {
+        "task-prerequisites-resolve"
+    }
+
+    fn evaluate(&self, context: &PolicyContext<'_>) -> Result<Vec<Diagnostic>, RepoctlError> {
+        let mut diagnostics = Vec::new();
+        for project in &context.snapshot.projects {
+            for (task, commands) in &project.tasks {
+                let dependencies = commands
+                    .iter()
+                    .flat_map(|command| {
+                        command
+                            .depends_on
+                            .iter()
+                            .map(move |dependency| (&command.workspace, dependency))
+                    })
+                    .collect::<BTreeSet<_>>();
+                for (workspace, dependency) in dependencies {
+                    let Err(diagnostic) = context.snapshot.resolve_task_dependency(dependency)
+                    else {
+                        continue;
+                    };
+                    diagnostics.push(
+                        diagnostic
+                            .with_path(project.source.as_str())
+                            .with_project(project.name.as_str())
+                            .with_workspace(workspace.as_str())
+                            .with_help(format!(
+                                "task `{task}` declares prerequisite `{}:{}:{}`; point it at an \
+                                 existing project task or remove it",
+                                dependency.project, dependency.workspace, dependency.task
+                            )),
+                    );
+                }
+            }
         }
         Ok(diagnostics)
     }
