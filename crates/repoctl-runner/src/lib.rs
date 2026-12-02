@@ -2545,6 +2545,33 @@ mod tests {
     }
 
     #[test]
+    fn test_should_follow_the_agent_instruction_source_for_repo_wide_inputs() {
+        let mut snapshot = fixture_snapshot();
+        let mut other = snapshot.projects[0].clone();
+        other.name = ProjectName::new("apps.other").expect("name");
+        other.path = RepoRelativePath::new("apps/other").expect("path");
+        snapshot.projects.push(other);
+        let affected = |snapshot: &RepoSnapshot, path: &str| {
+            compute_affected(
+                snapshot,
+                &[RepoRelativePath::new(path).expect("path")],
+                &CargoAttribution::new(),
+                &[],
+            )
+            .directly_affected
+            .len()
+        };
+        assert_eq!(affected(&snapshot, "CLAUDE.md"), 2);
+        assert_eq!(affected(&snapshot, "AGENTS.md"), 2);
+        assert_eq!(affected(&snapshot, ".agents/instructions.yaml"), 0);
+
+        snapshot.repo_manifest.agent_instructions = repoctl_core::AgentInstructions::Clade;
+        assert_eq!(affected(&snapshot, ".agents/instructions.yaml"), 2);
+        assert_eq!(affected(&snapshot, "CLAUDE.md"), 0);
+        assert_eq!(affected(&snapshot, "AGENTS.md"), 0);
+    }
+
+    #[test]
     fn test_should_treat_only_unowned_tool_make_fragments_as_shared_inputs() {
         let mut snapshot = fixture_snapshot();
         let mut tool = snapshot.projects[0].clone();
@@ -2651,6 +2678,7 @@ mod tests {
             agent_skills_root: RepoRelativePath::new(".agents/skills").expect("path"),
             claude_skills_root: RepoRelativePath::new(".claude/skills").expect("path"),
             context_output: RepoRelativePath::new("target/repoctl/context").expect("path"),
+            agent_instructions: repoctl_core::AgentInstructions::Files,
             generated_code_policy: repoctl_core::GeneratedCodePolicy::ConsumerLocal,
             policies: RepoPolicySet::default(),
             inspection: repoctl_core::RepoInspectionConfig::default(),
