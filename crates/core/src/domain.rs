@@ -574,6 +574,38 @@ pub enum IacProvider {
     OpenTofu,
 }
 
+/// Where a repository's agent instruction files (`AGENTS.md`, `CLAUDE.md`) come from.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentInstructions {
+    /// Committed files: `repoctl new` writes each project's `AGENTS.md` and `CLAUDE.md` block,
+    /// and a change to the root files reaches every project.
+    #[default]
+    Files,
+    /// Clade renders the files locally from the committed manifest
+    /// [`AgentInstructions::CLADE_MANIFEST`]; they are never committed, so `repoctl new` writes
+    /// none and a change to the manifest reaches every project.
+    Clade,
+}
+
+impl AgentInstructions {
+    /// The repository manifest Clade renders the instruction files from.
+    pub const CLADE_MANIFEST: &'static str = ".agents/instructions.yaml";
+
+    /// Whether a change to this repository-relative path reaches every project.
+    pub fn is_repo_wide_input(self, path: &str) -> bool {
+        match self {
+            Self::Files => matches!(path, "AGENTS.md" | "CLAUDE.md"),
+            Self::Clade => path == Self::CLADE_MANIFEST,
+        }
+    }
+
+    /// Whether `repoctl new` writes project instruction files.
+    pub fn scaffolds_project_files(self) -> bool {
+        self == Self::Files
+    }
+}
+
 /// Generated-code placement policy.
 #[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1002,6 +1034,9 @@ pub struct RepoManifest {
     pub claude_skills_root: RepoRelativePath,
     /// Context output root.
     pub context_output: RepoRelativePath,
+    /// Where the agent instruction files come from.
+    #[serde(default)]
+    pub agent_instructions: AgentInstructions,
     /// Generated-code policy.
     pub generated_code_policy: GeneratedCodePolicy,
     /// Global policy settings.

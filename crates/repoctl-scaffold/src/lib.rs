@@ -19,11 +19,12 @@ use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
 use camino::Utf8PathBuf;
 use minijinja::Environment;
 use repoctl_core::{
-    Diagnostic, FileOperation, IacProvider, InitPlan, InitRequest, NewProjectRequest, OwnerHandle,
-    ProjectKind, RenderPlan, RenderRequest, RenderedTemplate, RepoRelativePath, RepoRoot,
-    RepoctlError, ResolvedTemplateSource, SkillFileDiff, SkillsFacadeReport, SkillsFacadeRequest,
-    TemplateEngine, TemplateListReport, TemplateListRequest, TemplateRenderRequest, TemplateSource,
-    TemplateSourceResolver, TemplateSummary, YamlManifestParser, utf8_path_buf,
+    AgentInstructions, Diagnostic, FileOperation, IacProvider, InitPlan, InitRequest,
+    NewProjectRequest, OwnerHandle, ProjectKind, RenderPlan, RenderRequest, RenderedTemplate,
+    RepoRelativePath, RepoRoot, RepoctlError, ResolvedTemplateSource, SkillFileDiff,
+    SkillsFacadeReport, SkillsFacadeRequest, TemplateEngine, TemplateListReport,
+    TemplateListRequest, TemplateRenderRequest, TemplateSource, TemplateSourceResolver,
+    TemplateSummary, YamlManifestParser, utf8_path_buf,
 };
 use serde_json::json;
 
@@ -109,7 +110,7 @@ impl ScaffoldService {
             github_workflow(),
         )?);
         operations.push(file_operation(".gitignore", gitignore())?);
-        operations.extend(skill_operations(true)?);
+        operations.extend(skill_operations(SkillSettings::default())?);
         apply_operations(&root, &operations, request.dry_run)?;
         Ok(InitPlan {
             operations,
@@ -128,7 +129,7 @@ impl ScaffoldService {
         request: &SkillsFacadeRequest,
     ) -> Result<SkillsFacadeReport, RepoctlError> {
         let root = locate_or_current(request.repo.as_deref())?;
-        let operations = skill_operations(repo_declares_protos(&root)?)?;
+        let operations = skill_operations(SkillSettings::read(&root)?)?;
         let mut diagnostics = Vec::new();
         let mut diffs = Vec::new();
         for operation in &operations {
@@ -188,7 +189,7 @@ impl ScaffoldService {
     pub fn new_project(&self, request: &NewProjectRequest) -> Result<RenderPlan, RepoctlError> {
         let root = locate_or_current(request.repo.as_deref())?;
         let cargo = CargoLayout::detect(&root)?;
-        let operations = match request.kind {
+        let mut operations = match request.kind {
             ProjectKind::App => Self::app_operations(request, cargo)?,
             ProjectKind::Framework => Self::framework_operations(request, cargo)?,
             ProjectKind::FoundationService => Self::foundation_operations(request, cargo)?,
@@ -200,6 +201,14 @@ impl ScaffoldService {
                 )));
             }
         };
+        if !repo_agent_instructions(&root)?.scaffolds_project_files() {
+            let instruction_files = project_instruction_files(request);
+            operations.retain(|operation| {
+                !instruction_files
+                    .iter()
+                    .any(|path| path == operation.path.as_str())
+            });
+        }
         let mut diagnostics = apply_operations(&root, &operations, request.dry_run)?;
         if cargo.hakari
             && operations
@@ -1277,13 +1286,51 @@ fn repo_declares_protos(root: &Utf8PathBuf) -> Result<bool, RepoctlError> {
     YamlManifestParser::repo_declares_protos(&bytes)
 }
 
-fn skill_operations(protos: bool) -> Result<Vec<FileOperation>, RepoctlError> {
+/// The repo.yaml settings that change the generated skills.
+#[derive(Clone, Copy, Debug)]
+struct SkillSettings {
+    /// The repo declares proto contracts (a top-level `protos` block).
+    protos: bool,
+    /// Where the repo's agent instruction files come from.
+    instructions: AgentInstructions,
+}
+
+impl Default for SkillSettings {
+    /// The settings `repoctl init` writes: protos declared, committed instruction files.
+    fn default() -> Self {
+        Self {
+            protos: true,
+            instructions: AgentInstructions::Files,
+        }
+    }
+}
+
+impl SkillSettings {
+    fn read(root: &Utf8PathBuf) -> Result<Self, RepoctlError> {
+        Ok(Self {
+            protos: repo_declares_protos(root)?,
+            instructions: repo_agent_instructions(root)?,
+        })
+    }
+}
+
+fn repo_agent_instructions(root: &Utf8PathBuf) -> Result<AgentInstructions, RepoctlError> {
+    let manifest = root.join("repo.yaml");
+    if !manifest.exists() {
+        return Ok(AgentInstructions::default());
+    }
+    let bytes =
+        fs::read(manifest.as_std_path()).map_err(|source| RepoctlError::io(manifest, source))?;
+    YamlManifestParser::repo_agent_instructions(&bytes)
+}
+
+fn skill_operations(settings: SkillSettings) -> Result<Vec<FileOperation>, RepoctlError> {
     let mut operations = Vec::new();
     for (root, surface) in [
         (".agents/skills", AgentSurface::Codex),
         (".claude/skills", AgentSurface::Claude),
     ] {
-        for spec in skill_specs(surface, protos) {
+        for spec in skill_specs(surface, settings) {
             operations.push(file_operation(
                 &format!("{root}/{}/SKILL.md", spec.name),
                 spec.content,
@@ -1310,7 +1357,8 @@ struct GeneratedSkill {
     content: String,
 }
 
-fn skill_specs(surface: AgentSurface, protos: bool) -> Vec<GeneratedSkill> {
+fn skill_specs(surface: AgentSurface, settings: SkillSettings) -> Vec<GeneratedSkill> {
+    let protos = settings.protos;
     vec![
         GeneratedSkill {
             name: "repoctl",
@@ -1352,7 +1400,7 @@ fn skill_specs(surface: AgentSurface, protos: bool) -> Vec<GeneratedSkill> {
             default_prompt: "Use the app-creation skill to scaffold new projects with repoctl, \
                              choose the correct project kind, and verify manifests, tasks, docs, \
                              and boundaries.",
-            content: app_creation_skill(surface),
+            content: app_creation_skill(surface, settings.instructions),
         },
         GeneratedSkill {
             name: "pr-review",
@@ -1726,12 +1774,37 @@ run. If a consumer cannot be tested locally, name it as a residual risk.
     )
 }
 
-fn app_creation_skill(surface: AgentSurface) -> String {
+fn app_creation_skill(surface: AgentSurface, instructions: AgentInstructions) -> String {
     skill_content(
         "app-creation",
         "Create new apps, frameworks, and foundation services with repoctl templates and \
          manifests.",
-        r#"## When this fires
+        &drop_project_instruction_lines(APP_CREATION_SKILL_BODY, instructions),
+        surface,
+    )
+}
+
+/// Removes the mentions of per-project instruction files when the repo does not commit them.
+fn drop_project_instruction_lines(body: &str, instructions: AgentInstructions) -> String {
+    if instructions.scaffolds_project_files() {
+        return body.to_string();
+    }
+    let mut kept = body
+        .lines()
+        .filter(|line| !line.contains("`AGENTS.md` / `CLAUDE.md`"))
+        .map(|line| {
+            line.replace(
+                "Project docs and agent instructions point",
+                "Project docs point",
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    kept.push('\n');
+    kept
+}
+
+const APP_CREATION_SKILL_BODY: &str = r#"## When this fires
 
 - The user asks for a new service, app, framework, shared library, client, worker, or foundation
   capability inside the monorepo.
@@ -1800,10 +1873,7 @@ contract or platform runtime, prefer a foundation service.
 
 Report the command used, generated project name, owner fields that still need team-specific tuning,
 and the validation commands run.
-"#,
-        surface,
-    )
-}
+"#;
 
 fn pr_review_skill(surface: AgentSurface, protos: bool) -> String {
     skill_content(
@@ -2402,11 +2472,20 @@ fn replace_or_append_block(current: &str, block: &str) -> String {
     }
 }
 
+/// The per-project instruction files `project_base_operations` writes.
+fn project_instruction_files(request: &NewProjectRequest) -> [String; 2] {
+    [
+        format!("{}/AGENTS.md", request.path),
+        format!("{}/CLAUDE.md", request.path),
+    ]
+}
+
 fn project_base_operations(
     request: &NewProjectRequest,
     slug: &str,
     manifest: String,
 ) -> Result<Vec<FileOperation>, RepoctlError> {
+    let [agents, claude] = project_instruction_files(request);
     Ok(vec![
         directory_operation(request.path.as_str())?,
         file_operation(&format!("{}/project.yaml", request.path), manifest)?,
@@ -2414,12 +2493,9 @@ fn project_base_operations(
             &format!("{}/README.md", request.path),
             project_readme(request, slug),
         )?,
+        block_operation(&agents, &project_agents(request, slug, AgentSurface::Codex))?,
         block_operation(
-            &format!("{}/AGENTS.md", request.path),
-            &project_agents(request, slug, AgentSurface::Codex),
-        )?,
-        block_operation(
-            &format!("{}/CLAUDE.md", request.path),
+            &claude,
             &project_agents(request, slug, AgentSurface::Claude),
         )?,
         file_operation(
@@ -3099,8 +3175,12 @@ mod tests {
 
     #[test]
     fn test_should_render_proto_paths_only_when_repo_declares_protos() {
-        let with = skill_operations(true).expect("ops");
-        let without = skill_operations(false).expect("ops");
+        let with = skill_operations(SkillSettings::default()).expect("ops");
+        let without = skill_operations(SkillSettings {
+            protos: false,
+            ..SkillSettings::default()
+        })
+        .expect("ops");
         let text = |ops: &[FileOperation], needle: &str| {
             ops.iter()
                 .filter(|op| op.path.as_str().contains(needle))
@@ -3123,6 +3203,51 @@ mod tests {
             text(&without, "repoctl/SKILL.md")
         );
         assert_eq!(text(&with, "app-creation"), text(&without, "app-creation"));
+    }
+
+    #[test]
+    fn test_should_omit_project_instruction_files_from_skills_when_clade_renders_them() {
+        let files = app_creation_skill(AgentSurface::Claude, AgentInstructions::Files);
+        let clade = app_creation_skill(AgentSurface::Claude, AgentInstructions::Clade);
+        assert!(files.contains("`AGENTS.md` / `CLAUDE.md`: project-local edit constraints."));
+        assert!(files.contains("Project docs and agent instructions point"));
+        assert!(!clade.contains("AGENTS.md"));
+        assert!(!clade.contains("CLAUDE.md"));
+        assert!(clade.contains("Project docs point to the correct project name and path."));
+        assert!(clade.contains("`project.yaml`: name, kind, owners"));
+    }
+
+    #[test]
+    fn test_should_not_scaffold_project_instruction_files_when_clade_renders_them() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            temp.path().join("repo.yaml"),
+            "schema: company.repo/v1\nname: acme\nlayout: functional\nai:\n  instructions: clade\n",
+        )
+        .expect("repo.yaml");
+        let plan = ScaffoldService::with_default_adapters()
+            .new_project(&NewProjectRequest {
+                repo: Some(temp.path().to_path_buf()),
+                kind: ProjectKind::Tool,
+                path: RepoRelativePath::new("tools/linter").expect("path"),
+                stack: Vec::new(),
+                languages: Vec::new(),
+                clients: Vec::new(),
+                facade: false,
+                iac: None,
+                proto: None,
+                owner: None,
+                dry_run: false,
+            })
+            .expect("new tool");
+        assert!(temp.path().join("tools/linter/project.yaml").is_file());
+        assert!(temp.path().join("tools/linter/README.md").is_file());
+        assert!(!temp.path().join("tools/linter/AGENTS.md").exists());
+        assert!(!temp.path().join("tools/linter/CLAUDE.md").exists());
+        assert!(plan.operations.iter().all(|operation| {
+            !operation.path.as_str().ends_with("AGENTS.md")
+                && !operation.path.as_str().ends_with("CLAUDE.md")
+        }));
     }
 
     #[test]
@@ -3295,7 +3420,7 @@ mod tests {
 
     #[test]
     fn test_should_generate_verification_budget_agent_policy() {
-        for skill in skill_specs(AgentSurface::Codex, true) {
+        for skill in skill_specs(AgentSurface::Codex, SkillSettings::default()) {
             assert!(
                 !skill.content.contains("@generated by repoctl"),
                 "skill `{}` should not contain the old generated marker",
@@ -3315,7 +3440,7 @@ mod tests {
         assert!(repoctl.contains("once at the end of a todo batch or goal"));
         assert!(!repoctl.contains("repoctl run test --affected --dry-run"));
 
-        let app_creation = app_creation_skill(AgentSurface::Codex);
+        let app_creation = app_creation_skill(AgentSurface::Codex, AgentInstructions::Files);
         assert!(!app_creation.contains("repoctl run check --project <project-name> --dry-run"));
         assert!(!app_creation.contains("repoctl run test --project <project-name> --dry-run"));
         assert!(app_creation.contains("Run the real project check once at"));
