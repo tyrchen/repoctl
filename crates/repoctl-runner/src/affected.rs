@@ -38,7 +38,8 @@ pub(super) fn compute_affected(
             }
             continue;
         }
-        if repo_wide_change(changed_file) || shared_make_fragment(snapshot, changed_file) {
+        if repo_wide_change(snapshot, changed_file) || shared_make_fragment(snapshot, changed_file)
+        {
             for project in &snapshot.projects {
                 direct.insert(project.name.clone());
                 reasons.push(reason(changed_file, &project.name, "repo-wide change"));
@@ -102,17 +103,19 @@ pub(super) fn compute_affected(
     }
 }
 
-fn repo_wide_change(changed_file: &RepoRelativePath) -> bool {
+fn repo_wide_change(snapshot: &RepoSnapshot, changed_file: &RepoRelativePath) -> bool {
     changed_file.as_str() == "repo.yaml"
+        || snapshot
+            .repo_manifest
+            .agent_instructions
+            .is_repo_wide_input(changed_file.as_str())
         || changed_file.as_str().starts_with("templates/")
         || changed_file.as_str().starts_with(".agents/skills/")
         || changed_file.as_str().starts_with(".claude/skills/")
         || changed_file.as_str().starts_with(".github/")
         || matches!(
             changed_file.as_str(),
-            "AGENTS.md"
-                | "CLAUDE.md"
-                | "Cargo.lock"
+            "Cargo.lock"
                 | "Cargo.toml"
                 | ".cargo/config.toml"
                 | ".cargo/config"

@@ -8,16 +8,17 @@ use serde::Deserialize;
 use crate::{
     diagnostic::{Diagnostic, RepoctlError, Severity},
     domain::{
-        CdnSpec, CodeLanguage, CodeSizeConfig, CodeSizeOverride, CodeSizeRuleConfig,
-        CodeSizeRuleConfigPatch, CodeSizeRuleConfigPatchSet, CodeSizeRuleConfigSet, CommandSpec,
-        DeploySpec, GeneratedCodeInspectionMode, GeneratedCodePolicy, IacProvider, IacSpec,
-        ManualStateRecord, OwnerHandle, PolicyMode, ProbeExpectation, ProbeSpec, ProcessCommand,
-        ProjectAiSpec, ProjectAreas, ProjectDependency, ProjectDnsSpec, ProjectKind,
-        ProjectManifest, ProjectName, ProjectOpsSpec, ProjectProtoSpec, ProjectRelativePath,
-        RepoGlob, RepoInspectionConfig, RepoLayout, RepoManifest, RepoName, RepoPolicySet,
-        RepoRelativePath, RuntimeDependencySpec, SchemaId, TaskCommand, TaskDependency, TaskName,
-        TemplateFile, TemplateInput, TemplateManifest, ToolDirectory, Toolchain, Visibility,
-        WorkspaceLanguage, WorkspaceName, WorkspaceSpec,
+        AgentInstructions, CdnSpec, CodeLanguage, CodeSizeConfig, CodeSizeOverride,
+        CodeSizeRuleConfig, CodeSizeRuleConfigPatch, CodeSizeRuleConfigPatchSet,
+        CodeSizeRuleConfigSet, CommandSpec, DeploySpec, GeneratedCodeInspectionMode,
+        GeneratedCodePolicy, IacProvider, IacSpec, ManualStateRecord, OwnerHandle, PolicyMode,
+        ProbeExpectation, ProbeSpec, ProcessCommand, ProjectAiSpec, ProjectAreas,
+        ProjectDependency, ProjectDnsSpec, ProjectKind, ProjectManifest, ProjectName,
+        ProjectOpsSpec, ProjectProtoSpec, ProjectRelativePath, RepoGlob, RepoInspectionConfig,
+        RepoLayout, RepoManifest, RepoName, RepoPolicySet, RepoRelativePath, RuntimeDependencySpec,
+        SchemaId, TaskCommand, TaskDependency, TaskName, TemplateFile, TemplateInput,
+        TemplateManifest, ToolDirectory, Toolchain, Visibility, WorkspaceLanguage, WorkspaceName,
+        WorkspaceSpec,
     },
     execution::{TaskCacheConfig, TaskExecutionOptions},
     ports::ManifestParser,
@@ -104,6 +105,26 @@ impl YamlManifestParser {
             ))
         })?;
         Ok(value.get("protos").is_some())
+    }
+
+    /// Reads where a repo manifest says its agent instruction files come from (`ai.instructions`),
+    /// without validating the rest of the manifest.
+    pub fn repo_agent_instructions(bytes: &[u8]) -> Result<AgentInstructions, RepoctlError> {
+        let value: serde_norway::Value = serde_norway::from_slice(bytes).map_err(|error| {
+            RepoctlError::diagnostic(Diagnostic::error(
+                "manifest.yaml",
+                format!("failed to parse YAML: {error}"),
+            ))
+        })?;
+        let Some(setting) = value.get("ai").and_then(|ai| ai.get("instructions")) else {
+            return Ok(AgentInstructions::default());
+        };
+        serde_norway::from_value(setting.clone()).map_err(|error| {
+            RepoctlError::diagnostic(Diagnostic::error(
+                "manifest.repo.ai_instructions",
+                format!("`ai.instructions` must be `files` or `clade`: {error}"),
+            ))
+        })
     }
 
     /// Returns the generated JSON Schema for repo manifests.
@@ -245,6 +266,8 @@ struct RawRepoAi {
     claude_skills_root: String,
     #[serde(default = "default_context_output")]
     context_output: String,
+    #[serde(default)]
+    instructions: AgentInstructions,
 }
 
 impl Default for RawRepoAi {
@@ -253,6 +276,7 @@ impl Default for RawRepoAi {
             agent_skills_root: default_agent_skills_root(),
             claude_skills_root: default_claude_skills_root(),
             context_output: default_context_output(),
+            instructions: AgentInstructions::default(),
         }
     }
 }
@@ -572,6 +596,7 @@ impl RawRepoManifest {
             agent_skills_root: RepoRelativePath::new(self.ai.agent_skills_root)?,
             claude_skills_root: RepoRelativePath::new(self.ai.claude_skills_root)?,
             context_output: RepoRelativePath::new(self.ai.context_output)?,
+            agent_instructions: self.ai.instructions,
             generated_code_policy: parse_generated_policy(&self.protos.generated_code_policy)?,
             policies,
             inspection: self.inspection.into_domain()?,
@@ -1698,7 +1723,9 @@ fn default_template_mode() -> String {
 #[cfg(test)]
 mod tests {
     use super::YamlManifestParser;
-    use crate::domain::{CodeLanguage, CodeSizeRuleKind, DependencyTarget, ProjectKind};
+    use crate::domain::{
+        AgentInstructions, CodeLanguage, CodeSizeRuleKind, DependencyTarget, ProjectKind,
+    };
 
     const REPO: &str = r#"
 schema: company.repo/v1
@@ -1773,6 +1800,43 @@ post_render:
                 .get(&CodeLanguage::Rust)
                 .is_some_and(|config| config.enabled)
         );
+    }
+
+    #[test]
+    fn test_should_default_agent_instructions_to_committed_files() {
+        let manifest = YamlManifestParser
+            .parse_repo_bytes("repo.yaml", REPO.as_bytes())
+            .expect("repo parses");
+        assert_eq!(manifest.agent_instructions, AgentInstructions::Files);
+        assert_eq!(
+            YamlManifestParser::repo_agent_instructions(REPO.as_bytes()).expect("setting"),
+            AgentInstructions::Files
+        );
+    }
+
+    #[test]
+    fn test_should_parse_clade_agent_instructions() {
+        let yaml =
+            format!("{REPO}ai:\n  agent_skills_root: .agents/skills\n  instructions: clade\n");
+        let manifest = YamlManifestParser
+            .parse_repo_bytes("repo.yaml", yaml.as_bytes())
+            .expect("repo parses");
+        assert_eq!(manifest.agent_instructions, AgentInstructions::Clade);
+        assert_eq!(
+            YamlManifestParser::repo_agent_instructions(yaml.as_bytes()).expect("setting"),
+            AgentInstructions::Clade
+        );
+    }
+
+    #[test]
+    fn test_should_reject_unknown_agent_instructions_source() {
+        let yaml = format!("{REPO}ai:\n  instructions: wiki\n");
+        assert!(
+            YamlManifestParser
+                .parse_repo_bytes("repo.yaml", yaml.as_bytes())
+                .is_err()
+        );
+        assert!(YamlManifestParser::repo_agent_instructions(yaml.as_bytes()).is_err());
     }
 
     #[test]
