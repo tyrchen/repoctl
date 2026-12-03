@@ -606,6 +606,79 @@ impl AgentInstructions {
     }
 }
 
+/// Where a repository's generated agent skills (`repoctl skills sync`) live.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentSkills {
+    /// Committed once per harness: Codex wording under `ai.agent_skills_root` and Claude wording
+    /// under `ai.claude_skills_root`.
+    #[default]
+    Files,
+    /// Clade materializes the skills into each harness's root, so the repository commits one
+    /// harness-neutral copy of each generated skill under `ai.skills_root`, the source its Clade
+    /// manifest provides; the harness roots are not committed.
+    Clade,
+}
+
+/// Which harness reads a skill root, and so which wording its generated skills use.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SkillAudience {
+    /// Codex reads the root (`.agents/skills`).
+    Codex,
+    /// Claude reads the root (`.claude/skills`).
+    Claude,
+    /// Any harness: the skills name none.
+    Any,
+}
+
+/// A directory that holds generated skills, one subdirectory per skill.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillRoot {
+    /// The directory.
+    pub path: RepoRelativePath,
+    /// Who reads it.
+    pub audience: SkillAudience,
+}
+
+impl SkillRoot {
+    /// The roots `skills` writes: the two harness roots under [`AgentSkills::Files`], the one
+    /// neutral root under [`AgentSkills::Clade`] (none when it is missing).
+    pub fn of(
+        skills: AgentSkills,
+        agent_root: &RepoRelativePath,
+        claude_root: &RepoRelativePath,
+        skills_root: Option<&RepoRelativePath>,
+    ) -> Vec<Self> {
+        match skills {
+            AgentSkills::Files => vec![
+                Self {
+                    path: agent_root.clone(),
+                    audience: SkillAudience::Codex,
+                },
+                Self {
+                    path: claude_root.clone(),
+                    audience: SkillAudience::Claude,
+                },
+            ],
+            AgentSkills::Clade => skills_root
+                .map(|path| Self {
+                    path: path.clone(),
+                    audience: SkillAudience::Any,
+                })
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    /// Whether `path` is inside this root.
+    pub fn contains(&self, path: &str) -> bool {
+        path.strip_prefix(self.path.as_str())
+            .is_some_and(|rest| rest.starts_with('/'))
+    }
+}
+
 /// Generated-code placement policy.
 #[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1037,6 +1110,12 @@ pub struct RepoManifest {
     /// Where the agent instruction files come from.
     #[serde(default)]
     pub agent_instructions: AgentInstructions,
+    /// Where the generated agent skills live.
+    #[serde(default)]
+    pub agent_skills: AgentSkills,
+    /// The one skills root under [`AgentSkills::Clade`].
+    #[serde(default)]
+    pub skills_root: Option<RepoRelativePath>,
     /// Generated-code policy.
     pub generated_code_policy: GeneratedCodePolicy,
     /// Global policy settings.
@@ -1044,6 +1123,18 @@ pub struct RepoManifest {
     /// Repository inspection settings.
     #[serde(default)]
     pub inspection: RepoInspectionConfig,
+}
+
+impl RepoManifest {
+    /// The directories that hold the generated agent skills.
+    pub fn skill_roots(&self) -> Vec<SkillRoot> {
+        SkillRoot::of(
+            self.agent_skills,
+            &self.agent_skills_root,
+            &self.claude_skills_root,
+            self.skills_root.as_ref(),
+        )
+    }
 }
 
 /// Repo-level policy configuration.

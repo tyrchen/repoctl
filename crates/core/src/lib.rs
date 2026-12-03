@@ -25,7 +25,7 @@ pub use diagnostic::{
 pub use domain::{
     AdoptedSource, AdoptionApplyRequest, AdoptionCiMode, AdoptionFileOperation,
     AdoptionOutputFormat, AdoptionPlan, AdoptionPlanRequest, AdoptionVerifyRequest, AffectedReason,
-    AffectedReport, AffectedRequest, AgentInstructions, AiContext, AiContextRequest,
+    AffectedReport, AffectedRequest, AgentInstructions, AgentSkills, AiContext, AiContextRequest,
     BoundaryLintReport, BoundaryLintRequest, CdnCheck, CdnSpec, CiFallback, CiMatrixReport,
     CiMatrixRequest, CiProvider, CiWorkflowReport, CiWorkflowRequest, CodeLanguage,
     CodeLanguageConfig, CodeSizeConfig, CodeSizeFinding, CodeSizeInspectionReport,
@@ -49,12 +49,12 @@ pub use domain::{
     ProviderCapabilityRequest, RenderPlan, RepoGlob, RepoGraph, RepoInspectionConfig, RepoLayout,
     RepoManifest, RepoName, RepoPolicySet, RepoRelativePath, RepoRoot, RepoSnapshot,
     ResolvedTemplateSource, RuntimeDependencySpec, SchemaId, SessionEntry, SessionJournal,
-    SkillFileDiff, SkillsFacadeReport, SkillsFacadeRequest, SourceInventory, TaskCommand,
-    TaskCommandOutput, TaskDependency, TaskName, TaskRunPlan, TaskRunReport, TaskRunRequest,
-    TemplateFile, TemplateInput, TemplateListReport, TemplateListRequest, TemplateManifest,
-    TemplateRenderRequest, TemplateSource, TemplateSummary, ToolDirectory, ToolPrerequisite,
-    Toolchain, ValidationMode, VerificationPlan, Visibility, WorkspaceLanguage, WorkspaceName,
-    WorkspaceSpec, utf8_path_buf, validate_project_convention,
+    SkillAudience, SkillFileDiff, SkillRoot, SkillsFacadeReport, SkillsFacadeRequest,
+    SourceInventory, TaskCommand, TaskCommandOutput, TaskDependency, TaskName, TaskRunPlan,
+    TaskRunReport, TaskRunRequest, TemplateFile, TemplateInput, TemplateListReport,
+    TemplateListRequest, TemplateManifest, TemplateRenderRequest, TemplateSource, TemplateSummary,
+    ToolDirectory, ToolPrerequisite, Toolchain, ValidationMode, VerificationPlan, Visibility,
+    WorkspaceLanguage, WorkspaceName, WorkspaceSpec, utf8_path_buf, validate_project_convention,
 };
 pub use execution::{TaskCacheConfig, TaskExecutionOptions};
 pub use manifest::{ManifestSource, YamlManifestParser};

@@ -21,8 +21,8 @@ use minijinja::Environment;
 use repoctl_core::{
     AgentInstructions, Diagnostic, FileOperation, IacProvider, InitPlan, InitRequest,
     NewProjectRequest, OwnerHandle, ProjectKind, RenderPlan, RenderRequest, RenderedTemplate,
-    RepoRelativePath, RepoRoot, RepoctlError, ResolvedTemplateSource, SkillFileDiff,
-    SkillsFacadeReport, SkillsFacadeRequest, TemplateEngine, TemplateListReport,
+    RepoRelativePath, RepoRoot, RepoctlError, ResolvedTemplateSource, SkillAudience, SkillFileDiff,
+    SkillRoot, SkillsFacadeReport, SkillsFacadeRequest, TemplateEngine, TemplateListReport,
     TemplateListRequest, TemplateRenderRequest, TemplateSource, TemplateSourceResolver,
     TemplateSummary, YamlManifestParser, utf8_path_buf,
 };
@@ -37,6 +37,8 @@ const BLOCK_END: &str = "<!-- repoctl:end -->";
 enum AgentSurface {
     Codex,
     Claude,
+    /// Every harness reads the skill: it names none.
+    Neutral,
 }
 
 impl AgentSurface {
@@ -44,6 +46,15 @@ impl AgentSurface {
         match self {
             Self::Codex => "Codex",
             Self::Claude => "Claude",
+            Self::Neutral => "coding agents",
+        }
+    }
+
+    fn of(audience: SkillAudience) -> Self {
+        match audience {
+            SkillAudience::Codex => Self::Codex,
+            SkillAudience::Claude => Self::Claude,
+            SkillAudience::Any => Self::Neutral,
         }
     }
 }
@@ -110,7 +121,7 @@ impl ScaffoldService {
             github_workflow(),
         )?);
         operations.push(file_operation(".gitignore", gitignore())?);
-        operations.extend(skill_operations(SkillSettings::default())?);
+        operations.extend(skill_operations(&SkillSettings::default())?);
         apply_operations(&root, &operations, request.dry_run)?;
         Ok(InitPlan {
             operations,
@@ -129,7 +140,7 @@ impl ScaffoldService {
         request: &SkillsFacadeRequest,
     ) -> Result<SkillsFacadeReport, RepoctlError> {
         let root = locate_or_current(request.repo.as_deref())?;
-        let operations = skill_operations(SkillSettings::read(&root)?)?;
+        let operations = skill_operations(&SkillSettings::read(&root)?)?;
         let mut diagnostics = Vec::new();
         let mut diffs = Vec::new();
         for operation in &operations {
@@ -1203,6 +1214,7 @@ fn apply_operations(
                 && !current.contains(LINE_COMMENT_MANAGED_HEADER)
                 && !current.contains(BLOCK_BEGIN)
                 && !is_repoctl_owned_skill_path(operation.path.as_str())
+                && operation.operation != SKILL_OPERATION
                 && operation.operation != "block"
             {
                 diagnostics.push(
@@ -1287,20 +1299,24 @@ fn repo_declares_protos(root: &Utf8PathBuf) -> Result<bool, RepoctlError> {
 }
 
 /// The repo.yaml settings that change the generated skills.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct SkillSettings {
     /// The repo declares proto contracts (a top-level `protos` block).
     protos: bool,
     /// Where the repo's agent instruction files come from.
     instructions: AgentInstructions,
+    /// Where the generated skills go, and in whose wording.
+    roots: Vec<SkillRoot>,
 }
 
 impl Default for SkillSettings {
-    /// The settings `repoctl init` writes: protos declared, committed instruction files.
+    /// The settings `repoctl init` writes: protos declared, committed instruction files and one
+    /// skill copy per harness.
     fn default() -> Self {
         Self {
             protos: true,
             instructions: AgentInstructions::Files,
+            roots: default_skill_roots(),
         }
     }
 }
@@ -1310,8 +1326,35 @@ impl SkillSettings {
         Ok(Self {
             protos: repo_declares_protos(root)?,
             instructions: repo_agent_instructions(root)?,
+            roots: repo_skill_roots(root)?,
         })
     }
+
+    /// How the skills name the skill roots: each as `<path>/`, comma-separated.
+    fn root_mentions(&self) -> String {
+        self.roots
+            .iter()
+            .map(|root| format!("`{}/`", root.path))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// The skill roots of a repo without `repo.yaml` settings: `.agents/skills` for Codex and
+/// `.claude/skills` for Claude.
+fn default_skill_roots() -> Vec<SkillRoot> {
+    // Both paths are constant and valid, so the parse of an empty manifest cannot fail.
+    YamlManifestParser::repo_skill_roots(b"{}").unwrap_or_default()
+}
+
+fn repo_skill_roots(root: &Utf8PathBuf) -> Result<Vec<SkillRoot>, RepoctlError> {
+    let manifest = root.join("repo.yaml");
+    if !manifest.exists() {
+        return Ok(default_skill_roots());
+    }
+    let bytes =
+        fs::read(manifest.as_std_path()).map_err(|source| RepoctlError::io(manifest, source))?;
+    YamlManifestParser::repo_skill_roots(&bytes)
 }
 
 fn repo_agent_instructions(root: &Utf8PathBuf) -> Result<AgentInstructions, RepoctlError> {
@@ -1324,18 +1367,27 @@ fn repo_agent_instructions(root: &Utf8PathBuf) -> Result<AgentInstructions, Repo
     YamlManifestParser::repo_agent_instructions(&bytes)
 }
 
-fn skill_operations(settings: SkillSettings) -> Result<Vec<FileOperation>, RepoctlError> {
+/// The operation kind of a generated skill file: repoctl owns it, so sync overwrites it.
+const SKILL_OPERATION: &str = "skill";
+
+fn skill_operation(path: &str, content: String) -> Result<FileOperation, RepoctlError> {
+    Ok(FileOperation {
+        operation: SKILL_OPERATION.to_string(),
+        ..file_operation(path, content)?
+    })
+}
+
+fn skill_operations(settings: &SkillSettings) -> Result<Vec<FileOperation>, RepoctlError> {
     let mut operations = Vec::new();
-    for (root, surface) in [
-        (".agents/skills", AgentSurface::Codex),
-        (".claude/skills", AgentSurface::Claude),
-    ] {
+    for skill_root in &settings.roots {
+        let root = skill_root.path.as_str();
+        let surface = AgentSurface::of(skill_root.audience);
         for spec in skill_specs(surface, settings) {
-            operations.push(file_operation(
+            operations.push(skill_operation(
                 &format!("{root}/{}/SKILL.md", spec.name),
                 spec.content,
             )?);
-            operations.push(file_operation(
+            operations.push(skill_operation(
                 &format!("{root}/{}/agents/openai.yaml", spec.name),
                 skill_agent_config(
                     spec.display_name,
@@ -1357,7 +1409,21 @@ struct GeneratedSkill {
     content: String,
 }
 
-fn skill_specs(surface: AgentSurface, settings: SkillSettings) -> Vec<GeneratedSkill> {
+fn skill_specs(surface: AgentSurface, settings: &SkillSettings) -> Vec<GeneratedSkill> {
+    let mut specs = base_skill_specs(surface, settings);
+    if matches!(surface, AgentSurface::Neutral) {
+        let mentions = settings.root_mentions();
+        for spec in &mut specs {
+            spec.content = spec.content.replace(HARNESS_SKILL_ROOT_MENTIONS, &mentions);
+        }
+    }
+    specs
+}
+
+/// How the skill bodies name the per-harness skill roots; a neutral skill names its own roots.
+const HARNESS_SKILL_ROOT_MENTIONS: &str = "`.agents/skills/`, `.claude/skills/`";
+
+fn base_skill_specs(surface: AgentSurface, settings: &SkillSettings) -> Vec<GeneratedSkill> {
     let protos = settings.protos;
     vec![
         GeneratedSkill {
@@ -1420,7 +1486,7 @@ fn skill_content(name: &str, description: &str, body: &str, surface: AgentSurfac
             .replace("CLAUDE.md", "AGENTS.md")
             .replace("Claude", "Codex")
             .replace("claude", "codex"),
-        AgentSurface::Claude => body.to_string(),
+        AgentSurface::Claude | AgentSurface::Neutral => body.to_string(),
     };
     format!(
         r#"---
@@ -3175,8 +3241,8 @@ mod tests {
 
     #[test]
     fn test_should_render_proto_paths_only_when_repo_declares_protos() {
-        let with = skill_operations(SkillSettings::default()).expect("ops");
-        let without = skill_operations(SkillSettings {
+        let with = skill_operations(&SkillSettings::default()).expect("ops");
+        let without = skill_operations(&SkillSettings {
             protos: false,
             ..SkillSettings::default()
         })
@@ -3419,8 +3485,81 @@ mod tests {
     }
 
     #[test]
+    fn test_should_sync_one_neutral_copy_when_clade_materializes_skills() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            temp.path().join("repo.yaml"),
+            "schema: repoctl.repo/v1\nname: acme\nlayout: functional\nai:\n  instructions: \
+             clade\n  skills: clade\n  skills_root: tools/skills/skills\n",
+        )
+        .expect("write");
+        let service = ScaffoldService::with_default_adapters();
+        let request = |sync| SkillsFacadeRequest {
+            repo: Some(temp.path().to_path_buf()),
+            sync,
+            dry_run: false,
+        };
+        let report = service.skills(&request(false)).expect("check");
+        assert!(
+            report
+                .diffs
+                .iter()
+                .all(|diff| diff.path.as_str().starts_with("tools/skills/skills/"))
+        );
+        assert_eq!(report.diffs.len(), 10);
+        service.skills(&request(true)).expect("sync");
+        assert!(!temp.path().join(".agents/skills").exists());
+        assert!(!temp.path().join(".claude/skills").exists());
+        for name in [
+            "repoctl",
+            "monorepo-boundaries",
+            "proto-change",
+            "app-creation",
+            "pr-review",
+        ] {
+            let dir = temp.path().join("tools/skills/skills").join(name);
+            let skill = fs::read_to_string(dir.join("SKILL.md")).expect("skill");
+            assert!(skill.contains(&format!("name: \"{name}\"")), "{name}");
+            assert!(
+                skill.contains("repository policy for coding agents"),
+                "{name}"
+            );
+            for harness in [
+                "Claude",
+                "Codex",
+                "claude",
+                "codex",
+                "CLAUDE.md",
+                "AGENTS.md",
+            ] {
+                assert!(!skill.contains(harness), "{name} names {harness}");
+            }
+            assert!(dir.join("agents/openai.yaml").is_file(), "{name}");
+        }
+        let boundary = fs::read_to_string(
+            temp.path()
+                .join("tools/skills/skills/monorepo-boundaries/SKILL.md"),
+        )
+        .expect("boundary");
+        assert!(boundary.contains("- `tools/skills/skills/`, `templates/`, `.github/`"));
+        assert!(!boundary.contains(".agents/skills"));
+        let report = service.skills(&request(false)).expect("recheck");
+        assert!(report.diagnostics.is_empty());
+
+        fs::write(
+            temp.path().join("tools/skills/skills/repoctl/SKILL.md"),
+            "edited by hand\n",
+        )
+        .expect("edit");
+        service.skills(&request(true)).expect("resync");
+        let skill = fs::read_to_string(temp.path().join("tools/skills/skills/repoctl/SKILL.md"))
+            .expect("skill");
+        assert!(skill.contains("name: \"repoctl\""));
+    }
+
+    #[test]
     fn test_should_generate_verification_budget_agent_policy() {
-        for skill in skill_specs(AgentSurface::Codex, SkillSettings::default()) {
+        for skill in skill_specs(AgentSurface::Codex, &SkillSettings::default()) {
             assert!(
                 !skill.content.contains("@generated by repoctl"),
                 "skill `{}` should not contain the old generated marker",

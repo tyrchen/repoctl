@@ -8,7 +8,7 @@ use serde::Deserialize;
 use crate::{
     diagnostic::{Diagnostic, RepoctlError, Severity},
     domain::{
-        AgentInstructions, CdnSpec, CodeLanguage, CodeSizeConfig, CodeSizeOverride,
+        AgentInstructions, AgentSkills, CdnSpec, CodeLanguage, CodeSizeConfig, CodeSizeOverride,
         CodeSizeRuleConfig, CodeSizeRuleConfigPatch, CodeSizeRuleConfigPatchSet,
         CodeSizeRuleConfigSet, CommandSpec, DeploySpec, GeneratedCodeInspectionMode,
         GeneratedCodePolicy, IacProvider, IacSpec, ManualStateRecord, OwnerHandle, PolicyMode,
@@ -16,7 +16,7 @@ use crate::{
         ProjectDependency, ProjectDnsSpec, ProjectKind, ProjectManifest, ProjectName,
         ProjectOpsSpec, ProjectProtoSpec, ProjectRelativePath, RepoGlob, RepoInspectionConfig,
         RepoLayout, RepoManifest, RepoName, RepoPolicySet, RepoRelativePath, RuntimeDependencySpec,
-        SchemaId, TaskCommand, TaskDependency, TaskName, TemplateFile, TemplateInput,
+        SchemaId, SkillRoot, TaskCommand, TaskDependency, TaskName, TemplateFile, TemplateInput,
         TemplateManifest, ToolDirectory, Toolchain, Visibility, WorkspaceLanguage, WorkspaceName,
         WorkspaceSpec,
     },
@@ -125,6 +125,27 @@ impl YamlManifestParser {
                 format!("`ai.instructions` must be `files` or `clade`: {error}"),
             ))
         })
+    }
+
+    /// Reads the directories a repo manifest's generated skills go to (`ai.skills`,
+    /// `ai.skills_root` and the harness roots), without validating the rest of the manifest.
+    pub fn repo_skill_roots(bytes: &[u8]) -> Result<Vec<SkillRoot>, RepoctlError> {
+        let value: serde_norway::Value = serde_norway::from_slice(bytes).map_err(|error| {
+            RepoctlError::diagnostic(Diagnostic::error(
+                "manifest.yaml",
+                format!("failed to parse YAML: {error}"),
+            ))
+        })?;
+        let ai = match value.get("ai") {
+            Some(ai) => serde_norway::from_value::<RawRepoAi>(ai.clone()).map_err(|error| {
+                RepoctlError::diagnostic(Diagnostic::error(
+                    "manifest.repo.ai",
+                    format!("`ai` does not parse: {error}"),
+                ))
+            })?,
+            None => RawRepoAi::default(),
+        };
+        ai.skill_roots().map_err(RepoctlError::diagnostic)
     }
 
     /// Returns the generated JSON Schema for repo manifests.
@@ -268,6 +289,10 @@ struct RawRepoAi {
     context_output: String,
     #[serde(default)]
     instructions: AgentInstructions,
+    #[serde(default)]
+    skills: AgentSkills,
+    #[serde(default)]
+    skills_root: Option<String>,
 }
 
 impl Default for RawRepoAi {
@@ -277,7 +302,40 @@ impl Default for RawRepoAi {
             claude_skills_root: default_claude_skills_root(),
             context_output: default_context_output(),
             instructions: AgentInstructions::default(),
+            skills: AgentSkills::default(),
+            skills_root: None,
         }
+    }
+}
+
+impl RawRepoAi {
+    /// The skills root `ai.skills` needs: required under `clade`, refused under `files`, which
+    /// writes the two harness roots instead.
+    fn skills_root(&self) -> Result<Option<RepoRelativePath>, Diagnostic> {
+        match (self.skills, &self.skills_root) {
+            (AgentSkills::Clade, Some(root)) => RepoRelativePath::new(root.clone()).map(Some),
+            (AgentSkills::Clade, None) => Err(Diagnostic::error(
+                "manifest.repo.ai_skills_root",
+                "`ai.skills: clade` needs `ai.skills_root`, the directory that holds the \
+                 generated skills",
+            )),
+            (AgentSkills::Files, Some(_)) => Err(Diagnostic::error(
+                "manifest.repo.ai_skills_root",
+                "`ai.skills_root` applies to `ai.skills: clade` only; `files` writes \
+                 `ai.agent_skills_root` and `ai.claude_skills_root`",
+            )),
+            (AgentSkills::Files, None) => Ok(None),
+        }
+    }
+
+    /// The directories the generated skills go to.
+    fn skill_roots(&self) -> Result<Vec<SkillRoot>, Diagnostic> {
+        Ok(SkillRoot::of(
+            self.skills,
+            &RepoRelativePath::new(self.agent_skills_root.clone())?,
+            &RepoRelativePath::new(self.claude_skills_root.clone())?,
+            self.skills_root()?.as_ref(),
+        ))
     }
 }
 
@@ -593,6 +651,8 @@ impl RawRepoManifest {
             default_owner,
             protos_root: RepoRelativePath::new(self.protos.root)?,
             core_infra_root: RepoRelativePath::new(self.iac.core_infra_root)?,
+            skills_root: self.ai.skills_root()?,
+            agent_skills: self.ai.skills,
             agent_skills_root: RepoRelativePath::new(self.ai.agent_skills_root)?,
             claude_skills_root: RepoRelativePath::new(self.ai.claude_skills_root)?,
             context_output: RepoRelativePath::new(self.ai.context_output)?,
@@ -1724,7 +1784,8 @@ fn default_template_mode() -> String {
 mod tests {
     use super::YamlManifestParser;
     use crate::domain::{
-        AgentInstructions, CodeLanguage, CodeSizeRuleKind, DependencyTarget, ProjectKind,
+        AgentInstructions, AgentSkills, CodeLanguage, CodeSizeRuleKind, DependencyTarget,
+        ProjectKind,
     };
 
     const REPO: &str = r#"
@@ -1826,6 +1887,70 @@ post_render:
             YamlManifestParser::repo_agent_instructions(yaml.as_bytes()).expect("setting"),
             AgentInstructions::Clade
         );
+    }
+
+    #[test]
+    fn test_should_default_skills_to_the_harness_roots() {
+        let manifest = YamlManifestParser
+            .parse_repo_bytes("repo.yaml", REPO.as_bytes())
+            .expect("repo parses");
+        assert_eq!(manifest.agent_skills, AgentSkills::Files);
+        let roots = manifest
+            .skill_roots()
+            .into_iter()
+            .map(|root| (root.path.to_string(), root.audience))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            roots,
+            [
+                (".agents/skills".to_string(), crate::SkillAudience::Codex),
+                (".claude/skills".to_string(), crate::SkillAudience::Claude),
+            ]
+        );
+        assert_eq!(
+            YamlManifestParser::repo_skill_roots(REPO.as_bytes()).expect("roots"),
+            manifest.skill_roots()
+        );
+    }
+
+    #[test]
+    fn test_should_parse_clade_skills_with_one_neutral_root() {
+        let yaml = format!("{REPO}ai:\n  skills: clade\n  skills_root: tools/skills/skills\n");
+        let manifest = YamlManifestParser
+            .parse_repo_bytes("repo.yaml", yaml.as_bytes())
+            .expect("repo parses");
+        assert_eq!(manifest.agent_skills, AgentSkills::Clade);
+        let roots = manifest.skill_roots();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].path.as_str(), "tools/skills/skills");
+        assert_eq!(roots[0].audience, crate::SkillAudience::Any);
+        assert!(roots[0].contains("tools/skills/skills/repoctl/SKILL.md"));
+        assert!(!roots[0].contains("tools/skills/skills-old/SKILL.md"));
+        assert_eq!(
+            YamlManifestParser::repo_skill_roots(yaml.as_bytes()).expect("roots"),
+            roots
+        );
+    }
+
+    #[test]
+    fn test_should_reject_a_skills_root_that_does_not_match_the_skills_source() {
+        for ai in [
+            "ai:\n  skills: clade\n",
+            "ai:\n  skills_root: tools/skills/skills\n",
+            "ai:\n  skills: wiki\n",
+        ] {
+            let yaml = format!("{REPO}{ai}");
+            assert!(
+                YamlManifestParser
+                    .parse_repo_bytes("repo.yaml", yaml.as_bytes())
+                    .is_err(),
+                "{ai}"
+            );
+            assert!(
+                YamlManifestParser::repo_skill_roots(yaml.as_bytes()).is_err(),
+                "{ai}"
+            );
+        }
     }
 
     #[test]
