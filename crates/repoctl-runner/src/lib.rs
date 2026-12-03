@@ -2572,6 +2572,34 @@ mod tests {
     }
 
     #[test]
+    fn test_should_follow_the_skill_roots_for_repo_wide_inputs() {
+        let mut snapshot = fixture_snapshot();
+        let mut other = snapshot.projects[0].clone();
+        other.name = ProjectName::new("apps.other").expect("name");
+        other.path = RepoRelativePath::new("apps/other").expect("path");
+        snapshot.projects.push(other);
+        let affected = |snapshot: &RepoSnapshot, path: &str| {
+            compute_affected(
+                snapshot,
+                &[RepoRelativePath::new(path).expect("path")],
+                &CargoAttribution::new(),
+                &[],
+            )
+            .directly_affected
+            .len()
+        };
+        assert_eq!(affected(&snapshot, ".agents/skills/repoctl/SKILL.md"), 2);
+        assert_eq!(affected(&snapshot, ".claude/skills/repoctl/SKILL.md"), 2);
+        assert_eq!(affected(&snapshot, "skills/repoctl/SKILL.md"), 0);
+
+        snapshot.repo_manifest.agent_skills = repoctl_core::AgentSkills::Clade;
+        snapshot.repo_manifest.skills_root = Some(RepoRelativePath::new("skills").expect("path"));
+        assert_eq!(affected(&snapshot, "skills/repoctl/SKILL.md"), 2);
+        assert_eq!(affected(&snapshot, ".agents/skills/repoctl/SKILL.md"), 0);
+        assert_eq!(affected(&snapshot, ".claude/skills/repoctl/SKILL.md"), 0);
+    }
+
+    #[test]
     fn test_should_treat_only_unowned_tool_make_fragments_as_shared_inputs() {
         let mut snapshot = fixture_snapshot();
         let mut tool = snapshot.projects[0].clone();
@@ -2679,6 +2707,8 @@ mod tests {
             claude_skills_root: RepoRelativePath::new(".claude/skills").expect("path"),
             context_output: RepoRelativePath::new("target/repoctl/context").expect("path"),
             agent_instructions: repoctl_core::AgentInstructions::Files,
+            agent_skills: repoctl_core::AgentSkills::Files,
+            skills_root: None,
             generated_code_policy: repoctl_core::GeneratedCodePolicy::ConsumerLocal,
             policies: RepoPolicySet::default(),
             inspection: repoctl_core::RepoInspectionConfig::default(),
