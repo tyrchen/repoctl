@@ -110,8 +110,11 @@ fn repo_wide_change(snapshot: &RepoSnapshot, changed_file: &RepoRelativePath) ->
             .agent_instructions
             .is_repo_wide_input(changed_file.as_str())
         || changed_file.as_str().starts_with("templates/")
-        || changed_file.as_str().starts_with(".agents/skills/")
-        || changed_file.as_str().starts_with(".claude/skills/")
+        || snapshot
+            .repo_manifest
+            .skill_roots()
+            .iter()
+            .any(|root| root.contains(changed_file.as_str()))
         || changed_file.as_str().starts_with(".github/")
         || matches!(
             changed_file.as_str(),
