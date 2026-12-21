@@ -169,6 +169,6 @@ Run the smallest meaningful check for the surface you changed. Documentation-onl
 
 ## License
 
-This project is distributed under the terms of MIT. See [LICENSE.md](LICENSE.md).
+This project is licensed under MIT + NO CLAUDE (`MITNC-1.0`). See [LICENSE](LICENSE).
 
 Copyright 2025 Tyr Chen

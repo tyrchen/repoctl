@@ -89,4 +89,4 @@ repoctl ops plan --base origin/main --head HEAD --env staging --tasks check,test
 
 ## 许可证
 
-MIT，详见 [LICENSE.md](../LICENSE.md)。
+MIT + NO CLAUDE (`MITNC-1.0`)，详见 [LICENSE](../LICENSE)。
