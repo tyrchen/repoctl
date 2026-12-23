@@ -23,6 +23,7 @@ pub(super) fn probe_process_commands(
     let mut results = BTreeMap::new();
     let mut fingerprints = BTreeMap::<String, String>::new();
     let runtime_cache = cache::RuntimeProbeCache::default();
+    let digest_cache = cache::FileDigestCache::load(snapshot.root.absolute.as_std_path());
 
     while !pending.is_empty() {
         let ready = ready_tasks(&pending, &groups, &completed);
@@ -50,6 +51,7 @@ pub(super) fn probe_process_commands(
                     snapshot,
                     &preceding_fingerprints,
                     &runtime_cache,
+                    &digest_cache,
                 )?;
                 match &outcome {
                     cache::ProbeOutcome::Hit {
@@ -80,6 +82,7 @@ pub(super) fn probe_process_commands(
             completed.insert(id, group_hit);
         }
     }
+    digest_cache.save(snapshot.root.absolute.as_std_path());
     Ok(results.into_values().collect())
 }
 
@@ -102,6 +105,9 @@ pub(super) fn run_process_commands(
     let mut results = BTreeMap::new();
     let mut fingerprints = BTreeMap::<String, String>::new();
     let runtime_cache = Arc::new(cache::RuntimeProbeCache::default());
+    let digest_cache = Arc::new(cache::FileDigestCache::load(
+        snapshot.root.absolute.as_std_path(),
+    ));
     let mut aborted = false;
     thread::scope(|scope| -> Result<(), RepoctlError> {
         let (sender, receiver) = mpsc::channel();
@@ -149,10 +155,17 @@ pub(super) fn run_process_commands(
                     let runner = Arc::clone(runner);
                     let snapshot = Arc::clone(snapshot);
                     let runtime_cache = Arc::clone(&runtime_cache);
+                    let digest_cache = Arc::clone(&digest_cache);
                     running += 1;
                     scope.spawn(move || {
-                        let (success, outputs) =
-                            execute_group(group, &runner, &snapshot, no_cache, &runtime_cache);
+                        let (success, outputs) = execute_group(
+                            group,
+                            &runner,
+                            &snapshot,
+                            no_cache,
+                            &runtime_cache,
+                            &digest_cache,
+                        );
                         let _ = sender.send((id, success, outputs));
                     });
                 }
@@ -182,6 +195,7 @@ pub(super) fn run_process_commands(
         }
         Ok(())
     })?;
+    digest_cache.save(snapshot.root.absolute.as_std_path());
     Ok(results.into_values().collect())
 }
 
@@ -274,6 +288,7 @@ fn execute_group(
     snapshot: &RepoSnapshot,
     no_cache: bool,
     runtime_cache: &cache::RuntimeProbeCache,
+    digest_cache: &cache::FileDigestCache,
 ) -> (bool, GroupOutputs) {
     let mut outputs = Vec::new();
     let mut success = true;
@@ -289,6 +304,7 @@ fn execute_group(
                     no_cache,
                     &preceding_fingerprints,
                     runtime_cache,
+                    digest_cache,
                 )
             })) {
                 Ok(Ok(output)) => output,

@@ -81,6 +81,17 @@ impl DiscoveryService {
         }
     }
 
+    /// Discovers a repository and returns a shared validated snapshot without cloning when pinned.
+    pub fn discover_arc(
+        &self,
+        request: &DiscoverRequest,
+    ) -> Result<Arc<RepoSnapshot>, RepoctlError> {
+        if let Some(snapshot) = &self.snapshot {
+            return Ok(Arc::clone(snapshot));
+        }
+        Ok(Arc::new(self.discover(request)?))
+    }
+
     /// Discovers a repository and returns a validated snapshot.
     pub fn discover(&self, request: &DiscoverRequest) -> Result<RepoSnapshot, RepoctlError> {
         if let Some(snapshot) = &self.snapshot {

@@ -991,7 +991,7 @@
             <span class="brand-mark">rc</span>
             <span>repoctl</span>
           </a>
-          <a class="ver-chip" href="https://github.com/tyrchen/repoctl/releases">v0.12.0</a>
+          <a class="ver-chip" href="https://github.com/tyrchen/repoctl/releases">v0.13.0</a>
         </div>
         <nav class="nav-links" aria-label="Primary">
           <a href="#highlights" data-i18n="nav_highlights">Highlights</a>
@@ -1023,7 +1023,7 @@
           </p>
           <div class="hero-actions">
             <a class="btn-apple-primary" href="#quickstart" data-i18n="hero_cta_start">Get Started</a>
-            <a class="btn-apple-secondary" href="#capabilities" data-i18n="hero_cta_explore">Explore 25 Commands</a>
+            <a class="btn-apple-secondary" href="#capabilities" data-i18n="hero_cta_explore">Explore 28 Commands</a>
             <a class="btn-apple-link" href="https://github.com/tyrchen/repoctl" data-i18n="hero_cta_gh">View on GitHub →</a>
           </div>
           <div class="install-capsule">
@@ -1119,10 +1119,10 @@
             <article class="bento-tile span-4">
               <div>
                 <div class="bento-kicker" data-i18n="b5_k">Unified Control Plane</div>
-                <div class="bento-stat sm grad-emerald">25 Commands</div>
-                <h3 class="bento-title" data-i18n="b5_t">Zero unsafe. Single static Rust binary.</h3>
+                <div class="bento-stat sm grad-emerald">28 Commands</div>
+                <h3 class="bento-title" data-i18n="b5_t">Zero unsafe. SARIF 2.1.0. Auto-fix &amp; hooks.</h3>
                 <p class="bento-desc" data-i18n="b5_d">
-                  Every command supports human tables and machine-readable JSON, plus Mermaid diagrams, GitHub Actions matrices, bounded repo adoption, and native shell completions.
+                  Supports human tables, JSON, SARIF 2.1.0, and <code>--stream</code> logs, plus <code>fix</code>, <code>hooks install</code>, <code>schema</code> export, Mermaid diagrams, and native shell completions.
                 </p>
               </div>
             </article>
@@ -1144,7 +1144,7 @@
           <div class="hub-tabs-bar" role="tablist" aria-label="Capabilities">
             <button class="hub-tab active" type="button" role="tab" aria-selected="true" data-tab="overview">
               <span data-i18n="tab_overview">Overview</span>
-              <span class="tab-sub">25 cmds</span>
+              <span class="tab-sub">28 cmds</span>
             </button>
             <button class="hub-tab" type="button" role="tab" aria-selected="false" data-tab="graph">
               <span data-i18n="tab_graph">Graph &amp; Policy</span>
@@ -1180,7 +1180,7 @@
                   <tr>
                     <th data-i18n="th_domain">Domain</th>
                     <th data-i18n="th_cmds">Commands</th>
-                    <th data-i18n="th_highlights">v0.12.0 Highlights</th>
+                    <th data-i18n="th_highlights">v0.13.0 Highlights</th>
                     <th data-i18n="th_explore">Deep Dive</th>
                   </tr>
                 </thead>
@@ -1200,13 +1200,13 @@
                   <tr>
                     <td><strong>Tasks, Verify &amp; Cache</strong><span class="td-sub" data-i18n="ov_t_s">DAG runner, cache proofs &amp; store</span></td>
                     <td><code>run</code> <code>verify</code> <code>cache status/prune</code></td>
-                    <td data-i18n="ov_t_d"><code>verify --check-only</code> cache proofs, <code>--fail-fast</code>, per-command timing, v2 BLAKE3 binary blob cache &amp; memoized runtime probes</td>
+                    <td data-i18n="ov_t_d"><code>verify --check-only</code>, <code>--stream</code>, process-group cleanup, cross-process cache locks, persistent <code>stat-index</code> &amp; v2 BLAKE3 blobs</td>
                     <td><button class="jump-btn" type="button" data-jump="tasks" data-i18n="btn_inspect">Inspect →</button></td>
                   </tr>
                   <tr>
                     <td><strong>Inspection &amp; Guards</strong><span class="td-sub" data-i18n="ov_i_s">AST safety, imports &amp; pre-edit gate</span></td>
                     <td><code>inspect size</code> <code>inspect guard</code> <code>guard edit</code></td>
-                    <td data-i18n="ov_i_d">Cross-boundary TS/Python imports, Rust/TS/Python unsafe/panic/debug rules, redacted secrets, <code>guard edit</code> authorization &amp; <code>size --top N</code></td>
+                    <td data-i18n="ov_i_d"><code>--diff-only</code>, <code>tsconfig</code> paths, inline <code>repoctl-allow</code>, <code>inspection.guard</code> config, SARIF 2.1.0, <code>guard edit</code> &amp; <code>size --top N</code></td>
                     <td><button class="jump-btn" type="button" data-jump="inspect" data-i18n="btn_inspect">Inspect →</button></td>
                   </tr>
                   <tr>
@@ -1222,9 +1222,9 @@
                     <td><button class="jump-btn" type="button" data-jump="ci" data-i18n="btn_inspect">Inspect →</button></td>
                   </tr>
                   <tr>
-                    <td><strong>Scaffolding &amp; DX</strong><span class="td-sub" data-i18n="ov_s_s">Bootstrap, templates &amp; completions</span></td>
-                    <td><code>init</code> <code>new</code> <code>template</code> <code>codegen</code> <code>completions</code></td>
-                    <td data-i18n="ov_s_d">Runnable project starters, MiniJinja 3.1 templates, generated-code guard, <code>zsh/bash/fish/powershell/elvish</code> completions</td>
+                    <td><strong>Scaffolding &amp; DX</strong><span class="td-sub" data-i18n="ov_s_s">Bootstrap, auto-fix, hooks &amp; schema</span></td>
+                    <td><code>init</code> <code>new</code> <code>fix</code> <code>hooks</code> <code>schema</code> <code>completions</code></td>
+                    <td data-i18n="ov_s_d">Auto-fix privacy/deps/skills, managed Git/Agent hooks, JSON Schema export, MiniJinja templates &amp; 5-shell completions</td>
                     <td><a class="jump-btn" href="#quickstart" data-i18n="btn_qs">Quick Start →</a></td>
                   </tr>
                 </tbody>
@@ -1820,14 +1820,14 @@ repoctl ops verify --plan target/repoctl/ops-plan.json</code></pre>
               </div>
               <pre><code id="wsTree">repoctl/
 ├── crates/
-│   ├── core/             # Domain models, diagnostics, YAML parser &amp; infrastructure-neutral ports
-│   ├── repoctl-engine/   # Parallel walk_named discovery, offline Cargo/Node/Python inspectors, graph &amp; 11 policies
-│   ├── repoctl-runner/   # Affected engine, Cargo/pnpm/uv lockfile attribution, DAG runner, verify &amp; v2 blob cache
-│   ├── repoctl-inspect/  # Tree-sitter 0.27 Rust/TS/Python code-size inspector, top-N ranker &amp; source safety guards
+│   ├── core/             # Domain models, JSON Schema export, diagnostics, YAML parser &amp; ports
+│   ├── repoctl-engine/   # Parallel walk_named discovery, concurrent Cargo/Node/Python inspectors, zero-copy snapshots &amp; 11 policies
+│   ├── repoctl-runner/   # Singleflight Git cache, Cargo/pnpm/uv lockfiles, process-group runner, stat-indexed v2 cache &amp; verify
+│   ├── repoctl-inspect/  # Tree-sitter 0.27 code-size &amp; --diff-only AST guards, tsconfig paths &amp; inline suppressions
 │   ├── repoctl-scaffold/ # Repo init, project scaffolding, MiniJinja 3.1 templates &amp; skill sync
-│   └── repoctl/          # Public typed facade (Repoctl), parallel 9-section doctor, guard edit, adoption &amp; hygiene
+│   └── repoctl/          # Public typed facade, parallel 9-section doctor, guard edit, auto-fix &amp; managed hooks
 └── apps/
-    └── repoctl-cli/      # Single `repoctl` binary (25 command groups, interactive prompts &amp; shell completions)</code></pre>
+    └── repoctl-cli/      # Single `repoctl` binary (28 command groups, SARIF 2.1.0, --stream &amp; shell completions)</code></pre>
             </div>
           </div>
         </div>
@@ -1886,21 +1886,22 @@ repoctl new foundation identity \\
   --owner @identity`
         },
         daily: {
-          en: "Guard Rails, Doctor & Cache-Proved Verification",
-          zh: "护栏门禁、Doctor 体检与缓存验证闭环",
-          code: `# Fast pre-edit authorization before writing files
-repoctl guard edit --allow-project apps.catalog --enforce-editable apps/catalog/api/src/lib.rs
+          en: "Guard Rails, Diff-Only SARIF, Auto-Fix & Verify",
+          zh: "护栏门禁、Diff-Only SARIF、自动修复与验证闭环",
+          code: `# Install managed Git (pre-commit/pre-push) & coding-agent hooks
+repoctl hooks install --git --agent
 
-# Parallel 9-section hand-off gate (edit-focused output)
-repoctl doctor --agent
-repoctl doctor --only graph,guard,skills,hygiene
+# Run AST guards on newly added lines only (--diff-only) or emit SARIF 2.1.0
+repoctl inspect guard --scope changed --diff-only --fail-on error
+repoctl inspect guard --scope changed --format sarif > target/repoctl-guard.sarif
 
-# Run AST cross-boundary, safety & redacted secret guards on diff
-repoctl inspect guard --scope changed --base origin/main --head HEAD --fail-on error
+# Auto-fix package privacy, undeclared depends_on drift, and drifted skills
+repoctl fix --dry-run
+repoctl fix
 
-# Prove every required affected task passes for the current v2 cache fingerprint
-repoctl verify --base origin/main --head HEAD --tasks check,test
-repoctl verify --check-only --base origin/main --head HEAD --tasks check,test`
+# Stream affected checks and prove all required tasks pass via v2 cache
+repoctl verify --tasks check,test --stream
+repoctl verify --check-only --tasks check,test`
         },
         cache: {
           en: "Affected Tasks, Fail-Fast, Cache v2 & CI Matrix",
@@ -1956,7 +1957,7 @@ workspaces:
         hero_title: '一张可验证的依赖图，<span class="hero-accent">统一人类、CI 与 Agent。</span>',
         hero_lead: "<code>repoctl</code> 将功能型 Monorepo 收敛为同一套离线可验证模型：11 条清单与边界策略、源码级 AST 安全卫士、写前路径门禁、缓存可证明验证闭环、Cargo/pnpm/uv 锁文件归因与 9 模块并行体检。",
         hero_cta_start: "立即开始",
-        hero_cta_explore: "浏览 25 组命令",
+        hero_cta_explore: "浏览 28 组命令",
         hero_cta_gh: "查看 GitHub →",
         hero_caption: "单一纯 Rust 二进制 · 支持 macOS 与 Linux · 原生 zsh / bash / fish 补全",
         copy: "复制",
@@ -1980,8 +1981,8 @@ workspaces:
         b4_t: "AST 卫士、写前门禁与零循环依赖。",
         b4_d: "覆盖循环依赖、包私有性保护、依赖漂移、可编辑范围、跨边界相对导入、Rust/TS/Python 安全规则、脱敏密钥检测与毫秒级 <code>guard edit</code> 写前授权。",
         b5_k: "统一工程控制面",
-        b5_t: "零 unsafe，单一静态 Rust 二进制。",
-        b5_d: "全命令同时支持人类可读表格与 JSON，内置 Mermaid 拓扑导出、GitHub Actions 矩阵、有界安全迁移与原生 Shell 补全。",
+        b5_t: "零 unsafe、SARIF 2.1.0、自动修复与受管钩子。",
+        b5_d: "支持人类表格、JSON、SARIF 2.1.0 与 <code>--stream</code> 流式日志，内置 <code>fix</code>、<code>hooks install</code>、<code>schema</code> 导出、Mermaid 拓扑与原生 Shell 补全。",
         hub_eyebrow: "交互式能力展厅",
         hub_title: "Monorepo 治理所需，一套模型全覆盖。",
         hub_desc: "切换下方标签页，深入了解 <code>repoctl</code> 的 11 条策略护栏、多语言锁文件归因、v2 缓存验证闭环、源码安全卫士、9 模块并行体检与 CI/运维能力。",
@@ -1994,22 +1995,22 @@ workspaces:
         tab_ci: "CI、迁移与运维",
         th_domain: "能力域",
         th_cmds: "核心命令",
-        th_highlights: "v0.12.0 关键特性",
+        th_highlights: "v0.13.0 关键特性",
         th_explore: "查看详情",
         ov_g_s: "发现、依赖边与 11 条策略规则",
         ov_g_d: "并行发现、可配置 <code>deny|warn|allow</code> 模式、包私有性保护、依赖漂移、可编辑范围与 Tarjan SCC 循环依赖检测",
         ov_a_s: "变更范围与 Reviewer 路由",
         ov_a_d: "基于 merge-base 的 diff、反向依赖传播、可配置 <code>unowned_files</code> 模式、Cargo/pnpm/uv 锁文件归因与 Mermaid 影响图",
         ov_t_s: "DAG 调度、缓存证明与本地库",
-        ov_t_d: "<code>verify --check-only</code> 缓存证明、<code>--fail-fast</code>、单命令耗时统计、v2 BLAKE3 二进制 Blob 缓存与探针记忆化",
+        ov_t_d: "<code>verify --check-only</code>、<code>--stream</code> 流式输出、进程组防孤儿、跨进程缓存锁、持久化 <code>stat-index</code> 与 v2 BLAKE3 Blob",
         ov_i_s: "AST 安全卫士、跨边界导入与写前门禁",
-        ov_i_d: "跨边界 TS/Python 相对导入、Rust/TS/Python 安全规则、脱敏密钥泄漏、<code>guard edit</code> 写前授权与 <code>size --top N</code>",
+        ov_i_d: "<code>--diff-only</code>、<code>tsconfig</code> 路径别名、行内 <code>repoctl-allow</code>、<code>inspection.guard</code> 配置、SARIF 2.1.0 与 <code>guard edit</code>",
         ov_d_s: "交付前门禁与 Agent 约束",
         ov_d_d: "含 <code>guard</code> 在内的 9 模块并行体检（<code>--only/--skip/--agent</code>）、共享 <code>CachingGitProvider</code> 与干净的技能同步",
         ov_c_s: "流水线、仓库迁移与基础设施",
         ov_c_d: "可执行 GitHub Actions 矩阵、有界安全迁入、Buf 兼容性校验、无副作用 IaC 与运维计划",
-        ov_s_s: "初始化、模板与补全",
-        ov_s_d: "可运行项目脚手架、MiniJinja 3.1 模板、生成代码保护与 5 种 Shell 补全脚本",
+        ov_s_s: "初始化、自动修复、受管钩子与 Schema",
+        ov_s_d: "一键修复包私有性/依赖漂移/技能、安装 Git/Agent 钩子、导出 JSON Schema、MiniJinja 模板与 5 种 Shell 补全",
         btn_inspect: "查看 →",
         btn_qs: "快速开始 →",
         g_title: "功能型分层与离线依赖图",

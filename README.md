@@ -32,7 +32,27 @@ All capabilities ship in a single Rust binary (`repoctl`) and typed Rust library
 
 ---
 
-## What's New in v0.12.0
+## What's New in v0.13.0
+
+- **Reliability Hardening**:
+  - **Process-group isolation & zero-orphan cleanup**: Unix tasks run in isolated process groups (`process_group(0)`); timeout or output-limit enforcement sends `SIGTERM` -> grace -> `SIGKILL` to the entire process group so descendant processes (`rustc`, `node`, `pytest`) are never orphaned.
+  - **Cross-process cache locking**: `.repoctl/cache/.lock` uses Rust's standard `File::lock_shared()` (`run`/`verify`/`status`) and `File::lock_exclusive()` (`prune`), preventing concurrent `cache prune` from deleting blobs mid-write.
+  - **Stable cache keys across shells & agents**: when runtime probes (`cargo --version`, `python3 --version`, etc.) are active, cache fingerprints hash the resolved executable path + probe output instead of raw `PATH`, avoiding false cache misses across shell/agent environments.
+  - **Singleflight `CachingGitProvider` + local dirty-tree caching**: per-key singleflight deduplicates parallel `doctor` Git queries (`git diff`, `git show`, `git status`), and `inspect guard` now shares `GitProvider` with ref validation and local uncommitted change detection.
+- **Performance Upgrades**:
+  - **In-process & persistent `stat-index` digest cache**: `.repoctl/cache/stat-index.json` + in-memory `FileDigestCache` with `rayon` parallel hashing avoids re-reading unchanged files across runs and eliminates redundant hashing of shared dependency subtrees.
+  - **Parallel multi-language workspace inspection & zero-copy `Arc<RepoSnapshot>`**: Rust, TypeScript, and Python workspace inspectors run concurrently in `DefaultGraphBuilder::build`, and internal services use `discover_arc()` to share pinned snapshots with zero cloning.
+- **Production-Grade Source Guards**:
+  - **`--diff-only`** on `repoctl inspect guard` scopes findings to added/modified lines in the current Git diff so legacy debt doesn't block new PRs.
+  - **`repo.yaml` `inspection.guard` config** (`enabled`, per-rule `deny|warn|allow` overrides, `allow_secret_patterns`, `excludes`) + reason-mandatory inline suppressions (`// repoctl-allow: <rule> -- <reason>`; secrets can never be suppressed inline).
+  - **TypeScript `tsconfig.json` `paths` alias boundary checks** (JSONC-aware) catch cross-app and framework/foundation internal imports even through path aliases.
+- **Developer Experience Leap**:
+  - **`repoctl schema <repo|project>`**: exports JSON Schema for `repo.yaml` and `project.yaml` IDE autocomplete and validation.
+  - **`repoctl fix [--dry-run] [--only privacy,deps,skills]`**: automatically inserts `publish = false` / `"private": true`, syncs undeclared cross-project dependencies into `depends_on`, and updates drifted agent skills.
+  - **`repoctl hooks install [--git] [--agent] [--force] [--dry-run]`**: installs idempotent managed Git (`pre-commit`, `pre-push`) and coding-agent (`PreToolUse`, `Stop`) hooks without clobbering custom hooks.
+  - **`--format sarif`** (SARIF 2.1.0) on `inspect guard`, `inspect size`, `graph validate`, `lint-boundaries`, and `doctor` + **`--stream`** real-time `[project:workspace:task]` output on `run` and `verify`.
+
+### Highlights from v0.12.0
 
 - **Manifest Guard Rails Completion**:
   - Wired `PolicyMode` (`deny | warn | allow`) consistently into `PolicyEngine` (`cross_app_dependency`, `framework_internal_dependency`, `generated_code`, `package_privacy`, `dependency_drift`, `editable_scope`) and `affected` (`unowned_files`).
@@ -129,24 +149,30 @@ repoctl explain apps.catalog
 # Compute affected projects (with Cargo/pnpm/uv lockfile attribution)
 repoctl affected --base origin/main --head HEAD --tasks check,test,build
 
-# Execute affected tasks or prove all required tasks pass via v2 cache fingerprints
-repoctl run check --affected --fail-fast --concurrency 4
+# Execute affected tasks with real-time streaming or prove all required tasks pass via v2 cache
+repoctl run check --affected --fail-fast --stream --concurrency 4
 repoctl verify --base origin/main --head HEAD --tasks check,test
 repoctl verify --check-only --base origin/main --head HEAD --tasks check,test
 repoctl cache status
 repoctl cache prune --max-bytes 536870912 --dry-run
 
-# Inspect source guards (cross-boundary imports, unsafe/panic/debug, secrets) & code size
-repoctl inspect guard --scope changed --base origin/main --head HEAD --fail-on error
-repoctl inspect size --scope changed --base origin/main --head HEAD --fail-on warning
+# Inspect source guards on newly added lines only (--diff-only) & export SARIF 2.1.0
+repoctl inspect guard --scope changed --diff-only --fail-on error
+repoctl inspect guard --scope changed --format sarif > target/repoctl-guard.sarif
 repoctl inspect size --scope all --top 10
+
+# Auto-fix package privacy, undeclared dependencies, & skills; install managed hooks; export schemas
+repoctl fix --dry-run
+repoctl fix
+repoctl hooks install --git --agent
+repoctl schema repo > .repoctl/schemas/repo.schema.json
 ```
 
 ---
 
 ## Complete CLI Reference
 
-All 25 top-level command groups support `--repo <path>` and `--format human|json|github-actions` where applicable:
+All 28 top-level command groups support `--repo <path>` and `--format human|json|github-actions|sarif` where applicable:
 
 | Command | Purpose |
 | :--- | :--- |
@@ -157,9 +183,12 @@ All 25 top-level command groups support `--repo <path>` and `--format human|json
 | `repoctl explain` | Explain a project or graph node, its ownership, areas, and connected edges. |
 | `repoctl lint-boundaries` | Check graph and path boundary policies. |
 | `repoctl affected` | Compute directly/transitively affected projects, workspaces, tasks, reviewers, risk flags, and Mermaid diagrams. |
-| `repoctl run` | Plan or execute manifest-defined DAG tasks (`--affected`, `--fail-fast`, `--no-cache`, `--concurrency`, `--dry-run`). |
-| `repoctl verify` | Prove every required affected task passes for the current v2 cache fingerprint (`--check-only`, `--tasks`, `--fail-fast`). |
+| `repoctl run` | Plan or execute manifest-defined DAG tasks (`--affected`, `--fail-fast`, `--stream`, `--no-cache`, `--concurrency`, `--dry-run`). |
+| `repoctl verify` | Prove every required affected task passes for the current v2 cache fingerprint (`--check-only`, `--tasks`, `--fail-fast`, `--stream`). |
 | `repoctl guard` | Pre-edit authorization guard (`guard edit --allow-project ... --enforce-editable --allow-prod-iac`). |
+| `repoctl fix` | Auto-fix non-public package privacy, undeclared `depends_on` drift, and drifted agent skills (`--dry-run`, `--only`). |
+| `repoctl hooks` | Install managed Git (`pre-commit`, `pre-push`) and coding-agent (`PreToolUse`, `Stop`) hooks (`install`). |
+| `repoctl schema` | Export JSON Schema for `repo.yaml` (`repo`) or `project.yaml` (`project`) for IDE autocomplete. |
 | `repoctl cache` | Inspect (`status`) or evict (`prune --max-bytes / --max-age-days / --all / --dry-run`) the v2 local task cache. |
 | `repoctl ci` | Generate GitHub Actions workflows, affected CI matrices, or run scoped CI steps (`ci run-step`). |
 | `repoctl adopt` | Plan, apply, and verify bounded migrations of existing repositories (`plan`, `apply`, `verify`). |
@@ -254,7 +283,7 @@ repoctl/
 │   ├── repoctl-scaffold/ # Repo init, project scaffolding, MiniJinja template engine & skill sync
 │   └── repoctl/          # Public typed facade (`Repoctl`), parallel 9-section `doctor`, `guard edit`, adoption & hygiene
 └── apps/
-    └── repoctl-cli/      # Single `repoctl` binary (25 command groups, interactive prompts, shell completions)
+    └── repoctl-cli/      # Single `repoctl` binary (28 command groups, SARIF 2.1.0, streaming & shell completions)
 ```
 
 ---

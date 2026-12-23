@@ -21,6 +21,7 @@ rayon.workspace = true
 repoctl-core.workspace = true
 repoctl-engine.workspace = true
 repoctl-runner.workspace = true
+serde_json.workspace = true
 tree-sitter.workspace = true
 tree-sitter-python.workspace = true
 tree-sitter-rust.workspace = true

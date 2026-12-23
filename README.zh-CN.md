@@ -32,7 +32,27 @@
 
 ---
 
-## v0.12.0 重点更新
+## v0.13.0 重点更新
+
+- **可靠度底座加固**：
+  - **进程组隔离与防孤儿孙进程**：Unix 下以独立进程组（`process_group(0)`）启动任务，超时或输出超限时按 `SIGTERM -> 宽限 -> SIGKILL` 清理整个进程组，彻底消除残留的 `rustc`/`node`/`pytest` 孙进程。
+  - **跨进程缓存文件锁**：基于 Rust 标准库原生 `File::lock_shared` / `File::lock_exclusive` 保护 `.repoctl/cache/.lock`，并发 `run`/`verify` 与 `cache prune` 互不冲突。
+  - **跨终端/跨 Agent 稳定缓存键**：已探测运行时版本时以解析后的可执行文件路径 + 版本输出代替整条原始 `PATH` 哈希，显著提升跨 Shell 与 Agent 会话的缓存命中率。
+  - **单飞 `CachingGitProvider` + 本地脏工作区缓存**：单飞去重消除并行 `doctor` 下的重复 `git` 进程，`inspect guard` 统一复用 `GitProvider` 并支持无参扫描本地未提交改动。
+- **性能跃升**：
+  - **进程内 + 持久化 `stat-index` 摘要缓存**：`.repoctl/cache/stat-index.json` 搭配 `FileDigestCache` 与 `rayon` 并行 BLAKE3 哈希，跨任务共享基础依赖摘要、跨运行跳过未改动文件的磁盘重读。
+  - **多语言离线扫描并行化 + `Arc<RepoSnapshot>` 零拷贝**：`DefaultGraphBuilder::build` 并行执行 Rust / TypeScript / Python 扫描器，内部服务统一走 `discover_arc()` 消除整图克隆。
+- **源码卫士实战化**：
+  - **`--diff-only`** 让 `inspect guard` 仅拦截当前 Git diff 新增/修改行，彻底解决老文件存量债务阻断新 PR 的痛点。
+  - **`repo.yaml` `inspection.guard` 配置**（规则级 `deny|warn|allow` 覆写、`allow_secret_patterns`、`excludes`）与强制理由行内豁免（`// repoctl-allow: <rule> -- <reason>`，密钥泄漏禁止行内豁免）。
+  - **TypeScript `tsconfig.json` `paths` 别名跨边界检测**（支持 JSONC 注释与尾逗号），拦截通过路径别名绕过 Facade 的跨项目导入。
+- **开发体验跃迁**：
+  - **`repoctl schema <repo|project>`**：一键导出 `repo.yaml` 与 `project.yaml` 的 JSON Schema，直接接入 IDE 补全与红线校验。
+  - **`repoctl fix [--dry-run] [--only privacy,deps,skills]`**：自动为非公开包补全 `publish = false` / `"private": true`、将漏写的跨项目依赖写入 `depends_on`，并同步技能文件。
+  - **`repoctl hooks install [--git] [--agent] [--force] [--dry-run]`**：幂等安装受管 Git（`pre-commit`/`pre-push`）与 AI Agent（`PreToolUse`/`Stop`）钩子，默认保护用户自定义钩子不被覆盖。
+  - **`--format sarif`**（标准 SARIF 2.1.0）支持 `inspect guard`/`inspect size`/`graph validate`/`lint-boundaries`/`doctor`，以及 `run`/`verify` 新增 **`--stream`** 实时 `[project:workspace:task]` 前缀流式输出。
+
+### v0.12.0 历史亮点
 
 - **Manifest 策略护栏补全**：
   - 将 `PolicyMode`（`deny | warn | allow`）完整接入 `PolicyEngine`（`cross_app_dependency`、`framework_internal_dependency`、`generated_code`、`package_privacy`、`dependency_drift`、`editable_scope`）与 `affected`（`unowned_files`）。
@@ -129,24 +149,30 @@ repoctl explain apps.catalog
 # 计算受影响项目（含 Cargo / pnpm / uv 锁文件归因）
 repoctl affected --base origin/main --head HEAD --tasks check,test,build
 
-# 并发执行受影响任务，或通过 v2 缓存指纹证明全部受影响任务已通过
-repoctl run check --affected --fail-fast --concurrency 4
+# 并发执行受影响任务（支持实时流式输出），或基于 v2 缓存指纹证明任务已通过
+repoctl run check --affected --fail-fast --stream --concurrency 4
 repoctl verify --base origin/main --head HEAD --tasks check,test
 repoctl verify --check-only --base origin/main --head HEAD --tasks check,test
 repoctl cache status
 repoctl cache prune --max-bytes 536870912 --dry-run
 
-# 审查源码安全卫士（跨边界导入、unsafe/panic/调试残留、密钥泄漏）与代码尺寸
-repoctl inspect guard --scope changed --base origin/main --head HEAD --fail-on error
-repoctl inspect size --scope changed --base origin/main --head HEAD --fail-on warning
+# 仅对本次 diff 新增行执行源码卫士检查，或导出 SARIF 2.1.0 接入 IDE / Code Scanning
+repoctl inspect guard --scope changed --diff-only --fail-on error
+repoctl inspect guard --scope changed --format sarif > target/repoctl-guard.sarif
 repoctl inspect size --scope all --top 10
+
+# 自动修复包私有性/依赖漂移/技能、安装受管 Git & Agent 钩子、导出 JSON Schema
+repoctl fix --dry-run
+repoctl fix
+repoctl hooks install --git --agent
+repoctl schema repo > .repoctl/schemas/repo.schema.json
 ```
 
 ---
 
 ## 完整 CLI 命令速查
 
-全部 25 组一级子命令均按需支持 `--repo <路径>` 与 `--format human|json|github-actions`：
+全部 28 组一级子命令均按需支持 `--repo <路径>` 与 `--format human|json|github-actions|sarif`：
 
 | 命令 | 说明 |
 | :--- | :--- |
@@ -157,9 +183,12 @@ repoctl inspect size --scope all --top 10
 | `repoctl explain` | 解释某个项目或图节点的归属、可编辑区域与关联依赖边。 |
 | `repoctl lint-boundaries` | 检查依赖图与变更路径是否违反边界策略。 |
 | `repoctl affected` | 计算直接/传递受影响项目、工作区、任务、建议 Reviewer、风险标记与 Mermaid 影响图。 |
-| `repoctl run` | 计划或并发执行清单任务（支持 `--affected`、`--fail-fast`、`--no-cache`、`--concurrency`、`--dry-run`）。 |
-| `repoctl verify` | 基于 v2 BLAKE3 缓存指纹证明所有受影响任务通过（支持 `--check-only`、`--tasks`、`--fail-fast`）。 |
+| `repoctl run` | 计划或并发执行清单任务（支持 `--affected`、`--fail-fast`、`--stream`、`--no-cache`、`--concurrency`、`--dry-run`）。 |
+| `repoctl verify` | 基于 v2 BLAKE3 缓存指纹证明所有受影响任务通过（支持 `--check-only`、`--tasks`、`--fail-fast`、`--stream`）。 |
 | `repoctl guard` | 写前路径授权卫士（`guard edit --allow-project ... --enforce-editable --allow-prod-iac`）。 |
+| `repoctl fix` | 自动修复非公开包私有性、`depends_on` 依赖漂移与技能文件（支持 `--dry-run`、`--only`）。 |
+| `repoctl hooks` | 安装受管 Git（`pre-commit`/`pre-push`）与 AI Agent（`PreToolUse`/`Stop`）钩子（`install`）。 |
+| `repoctl schema` | 导出 `repo.yaml`（`repo`）或 `project.yaml`（`project`）的 JSON Schema 供 IDE 补全校验。 |
 | `repoctl cache` | 查看（`status`）或清理（`prune --max-bytes / --max-age-days / --all / --dry-run`）本地 v2 任务缓存。 |
 | `repoctl ci` | 生成 GitHub Actions 工作流、受影响 CI 矩阵，或执行单步 CI 任务（`ci run-step`）。 |
 | `repoctl adopt` | 规划、执行并校验既有仓库的有界安全迁入（`plan`、`apply`、`verify`）。 |
@@ -254,7 +283,7 @@ repoctl/
 │   ├── repoctl-scaffold/ # 仓库初始化、项目脚手架、MiniJinja 模板引擎与技能同步
 │   └── repoctl/          # 对外强类型 Facade（`Repoctl`）、9 模块并行 `doctor`、`guard edit`、迁移与卫生编排
 └── apps/
-    └── repoctl-cli/      # 单一 `repoctl` CLI 二进制（25 组命令、交互提示与 Shell 补全）
+    └── repoctl-cli/      # 单一 `repoctl` CLI 二进制（28 组命令、SARIF 2.1.0、流式输出与 Shell 补全）
 ```
 
 ---
