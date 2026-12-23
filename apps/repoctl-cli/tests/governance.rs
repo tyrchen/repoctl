@@ -1212,3 +1212,317 @@ fn test_should_honor_unowned_files_policy_mode_in_affected() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn test_should_filter_inspect_guard_with_diff_only_in_git_repo() -> TestResult {
+    let temp = fixture()?;
+    write(
+        temp.path(),
+        "apps/catalog/project.yaml",
+        "schema: company.project/v1\nname: apps.catalog\nkind: app\npath: \
+         apps/catalog\nworkspaces:\n  - name: api\n    language: rust\n    root: .\n    manifest: \
+         Cargo.toml\n",
+    )?;
+    write(
+        temp.path(),
+        "apps/catalog/src/lib.rs",
+        "pub fn legacy() -> i32 {\n    Some(1).unwrap()\n}\n",
+    )?;
+    git(temp.path(), &["init", "--quiet", "--initial-branch=main"])?;
+    git(temp.path(), &["add", "."])?;
+    git(temp.path(), &["commit", "--quiet", "-m", "initial"])?;
+
+    // Add a clean function without touching legacy unwrap on line 2.
+    write(
+        temp.path(),
+        "apps/catalog/src/lib.rs",
+        "pub fn legacy() -> i32 {\n    Some(1).unwrap()\n}\n\npub fn clean() -> i32 {\n    42\n}\n",
+    )?;
+    let clean = cli(
+        temp.path(),
+        &[
+            "inspect",
+            "guard",
+            "--scope",
+            "changed",
+            "--diff-only",
+            "--fail-on",
+            "warning",
+        ],
+    )?;
+    assert!(
+        clean.status.success(),
+        "legacy line should be ignored under --diff-only: {}",
+        String::from_utf8_lossy(&clean.stdout)
+    );
+    assert_eq!(json(&clean)?["findings"].as_array().map(Vec::len), Some(0));
+
+    // Now add an unsafe block on the new lines.
+    write(
+        temp.path(),
+        "apps/catalog/src/lib.rs",
+        "pub fn legacy() -> i32 {\n    Some(1).unwrap()\n}\n\npub fn clean() -> i32 {\n    unsafe \
+         {}\n    42\n}\n",
+    )?;
+    let failed = cli(
+        temp.path(),
+        &[
+            "inspect",
+            "guard",
+            "--scope",
+            "changed",
+            "--diff-only",
+            "--fail-on",
+            "error",
+        ],
+    )?;
+    assert!(!failed.status.success());
+    let findings = json(&failed)?["findings"]
+        .as_array()
+        .cloned()
+        .ok_or("findings missing")?;
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["rule"], "guard.rust.unsafe_block");
+    Ok(())
+}
+
+#[test]
+fn test_should_export_valid_json_schemas_and_sarif_reports() -> TestResult {
+    for target in ["repo", "project"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_repoctl"))
+            .args(["schema", target])
+            .output()?;
+        assert!(out.status.success());
+        let schema: Value = serde_json::from_slice(&out.stdout)?;
+        assert!(schema.get("$schema").is_some());
+        assert!(schema.get("properties").is_some());
+    }
+
+    let temp = fixture()?;
+    write(
+        temp.path(),
+        "apps/catalog/project.yaml",
+        "schema: company.project/v1\nname: apps.catalog\nkind: app\npath: apps/catalog\n",
+    )?;
+    write(
+        temp.path(),
+        "apps/catalog/src/lib.rs",
+        "pub fn bad() { unsafe {} }\n",
+    )?;
+    let sarif_out = Command::new(env!("CARGO_BIN_EXE_repoctl"))
+        .args([
+            "inspect",
+            "guard",
+            "--changed-file",
+            "apps/catalog/src/lib.rs",
+            "--repo",
+        ])
+        .arg(temp.path())
+        .args(["--format", "sarif"])
+        .output()?;
+    assert!(!sarif_out.status.success());
+    let sarif: Value = serde_json::from_slice(&sarif_out.stdout)?;
+    assert_eq!(sarif["version"], "2.1.0");
+    assert_eq!(sarif["runs"][0]["tool"]["driver"]["name"], "repoctl");
+    assert_eq!(
+        sarif["runs"][0]["results"][0]["ruleId"],
+        "guard.rust.unsafe_block"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_should_auto_fix_privacy_and_undeclared_dependencies() -> TestResult {
+    let temp = fixture()?;
+    write(
+        temp.path(),
+        "repo.yaml",
+        "schema: company.repo/v1\nname: review\nlayout: functional\ndefaults:\n  owner: \
+         \"@platform\"\npolicies:\n  package_privacy:\n    mode: deny\n  dependency_drift:\n    \
+         mode: deny\n",
+    )?;
+    write(
+        temp.path(),
+        "apps/catalog/project.yaml",
+        "schema: company.project/v1\nname: apps.catalog\nkind: app\npath: \
+         apps/catalog\nworkspaces:\n  - name: api\n    language: rust\n    root: api\n    \
+         manifest: api/Cargo.toml\n  - name: web\n    language: typescript\n    root: web\n    \
+         manifest: web/package.json\n",
+    )?;
+    write(
+        temp.path(),
+        "frameworks/shared/project.yaml",
+        "schema: company.project/v1\nname: frameworks.shared\nkind: framework\npath: \
+         frameworks/shared\nvisibility: public\nworkspaces:\n  - name: web\n    language: \
+         typescript\n    root: web\n    manifest: web/package.json\npublic_facades:\n  \
+         typescript: [web]\n",
+    )?;
+    write(
+        temp.path(),
+        "apps/catalog/api/Cargo.toml",
+        "[package]\nname = \"catalog-api\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        temp.path(),
+        "apps/catalog/web/package.json",
+        r#"{"name":"catalog-web","dependencies":{"@acme/shared":"workspace:*"}}"#,
+    )?;
+    write(
+        temp.path(),
+        "frameworks/shared/web/package.json",
+        r#"{"name":"@acme/shared"}"#,
+    )?;
+
+    let dry = cli(temp.path(), &["fix", "--only", "privacy,deps", "--dry-run"])?;
+    assert!(dry.status.success());
+    assert_eq!(json(&dry)?["actions"].as_array().map(Vec::len), Some(3));
+    assert!(
+        !fs::read_to_string(temp.path().join("apps/catalog/api/Cargo.toml"))?
+            .contains("publish = false")
+    );
+
+    let applied = cli(temp.path(), &["fix", "--only", "privacy,deps"])?;
+    assert!(applied.status.success());
+    assert_eq!(json(&applied)?["actions"].as_array().map(Vec::len), Some(3));
+
+    let validated = cli(temp.path(), &["graph", "validate", "--mode", "metadata"])?;
+    assert!(
+        validated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validated.stdout)
+    );
+    Ok(())
+}
+
+#[test]
+fn test_should_install_managed_git_and_agent_hooks_safely() -> TestResult {
+    let temp = fixture()?;
+    git(temp.path(), &["init", "--quiet", "--initial-branch=main"])?;
+
+    let installed = cli(temp.path(), &["hooks", "install", "--git", "--agent"])?;
+    assert!(installed.status.success());
+    assert!(temp.path().join(".git/hooks/pre-commit").is_file());
+    assert!(temp.path().join(".git/hooks/pre-push").is_file());
+    assert!(
+        temp.path()
+            .join(".repoctl/hooks/pre-edit-guard.sh")
+            .is_file()
+    );
+    assert!(
+        temp.path()
+            .join(".repoctl/hooks/agent-hooks.json")
+            .is_file()
+    );
+
+    // Re-running on managed hooks is idempotent.
+    let rerun = cli(temp.path(), &["hooks", "install", "--git", "--agent"])?;
+    assert!(rerun.status.success());
+
+    // Custom unmanaged hook is protected unless --force is passed.
+    fs::write(
+        temp.path().join(".git/hooks/pre-commit"),
+        "#!/bin/sh\necho custom\n",
+    )?;
+    let refused = cli(temp.path(), &["hooks", "install", "--git"])?;
+    assert!(!refused.status.success());
+    assert!(json(&refused)?["diagnostics"].as_array().is_some_and(|d| {
+        d.iter()
+            .any(|item| item["code"] == "hooks.unmanaged_exists")
+    }));
+
+    let forced = cli(temp.path(), &["hooks", "install", "--git", "--force"])?;
+    assert!(forced.status.success());
+    Ok(())
+}
+
+#[test]
+fn test_should_stream_without_breaking_cache_across_path_changes_and_persist_stat_index()
+-> TestResult {
+    let temp = fixture()?;
+    app(
+        temp.path(),
+        "tasks:\n  check:\n    - workspace: api\n      command: python3 check.py\n      \
+         cache:\n\x20       enabled: true\n        inputs: [apps/catalog/src/**, \
+         apps/catalog/check.py]\n\x20       outputs: [apps/catalog/out]\n",
+    )?;
+    write(temp.path(), "apps/catalog/src/mod.py", "X = 1\n")?;
+    write(
+        temp.path(),
+        "apps/catalog/check.py",
+        "import pathlib\nprint('hello-stream')\np=pathlib.Path('out')\np.mkdir(exist_ok=True)\n(p/\
+         'ok').write_text('ok')\n",
+    )?;
+
+    let run = cli(
+        temp.path(),
+        &["run", "check", "--project", "apps.catalog", "--stream"],
+    )?;
+    assert!(run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("[apps.catalog:api:check] hello-stream"),
+        "expected prefixed stream line on stderr, got: {stderr}"
+    );
+    assert!(temp.path().join(".repoctl/cache/stat-index.json").is_file());
+
+    // Append an unrelated dummy directory to PATH and verify without --stream: must still hit!
+    let extra_dir = temp.path().join("unrelated-bin");
+    fs::create_dir_all(&extra_dir)?;
+    let base_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut paths: Vec<_> = std::env::split_paths(&base_path).collect();
+    paths.push(extra_dir);
+    let mutated_path = std::env::join_paths(paths)?;
+
+    let verify = Command::new(env!("CARGO_BIN_EXE_repoctl"))
+        .env("PATH", mutated_path)
+        .args([
+            "verify",
+            "--check-only",
+            "--tasks",
+            "check",
+            "--project",
+            "apps.catalog",
+            "--repo",
+        ])
+        .arg(temp.path())
+        .args(["--format", "json"])
+        .output()?;
+    assert!(
+        verify.status.success(),
+        "cache proof should remain stable across unrelated PATH entries and --stream: {}",
+        String::from_utf8_lossy(&verify.stdout)
+    );
+    assert_eq!(json(&verify)?["results"][0]["status"], "cached-pass");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn test_should_terminate_grandchild_processes_on_timeout() -> TestResult {
+    let temp = fixture()?;
+    app(
+        temp.path(),
+        "tasks:\n  hang:\n    - workspace: api\n      command: python3 spawn_grandchild.py\n      \
+         timeout_seconds: 1\n",
+    )?;
+    write(
+        temp.path(),
+        "apps/catalog/spawn_grandchild.py",
+        "import pathlib, subprocess, time\nchild = subprocess.Popen(['python3', '-c', 'import \
+         time; time.sleep(30)'])\npathlib.Path('grandchild.pid').write_text(str(child.pid))\ntime.\
+         sleep(30)\n",
+    )?;
+
+    let out = cli(temp.path(), &["run", "hang"])?;
+    assert!(!out.status.success());
+    assert_eq!(json(&out)?["outputs"][0]["output"]["status"], 124);
+
+    let pid_text = fs::read_to_string(temp.path().join("apps/catalog/grandchild.pid"))?;
+    let pid = pid_text.trim();
+    let probe = Command::new("/bin/kill").args(["-0", pid]).status()?;
+    assert!(
+        !probe.success(),
+        "grandchild pid {pid} should have been terminated with its process group"
+    );
+    Ok(())
+}

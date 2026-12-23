@@ -73,6 +73,34 @@ pub trait GitProvider: Send + Sync {
     ) -> Result<Option<FileVersions>, RepoctlError> {
         Ok(None)
     }
+
+    /// Returns local staged, unstaged, deleted, and untracked files in the working tree.
+    fn local_changed_files(
+        &self,
+        repo: Option<&std::path::Path>,
+    ) -> Result<Vec<RepoRelativePath>, RepoctlError> {
+        git::local_changes(repo)
+    }
+
+    /// Returns a working-tree file against its `HEAD` version.
+    fn local_file_versions(
+        &self,
+        repo: &std::path::Path,
+        path: &RepoRelativePath,
+    ) -> Result<Option<FileVersions>, RepoctlError> {
+        Ok(Some(git::local_file_versions(repo, path)?))
+    }
+
+    /// Returns 1-based added/modified line numbers per file for a git range or the local working
+    /// tree.
+    fn diff_added_lines(
+        &self,
+        repo: Option<&std::path::Path>,
+        base: Option<&str>,
+        head: Option<&str>,
+    ) -> Result<BTreeMap<RepoRelativePath, BTreeSet<u32>>, RepoctlError> {
+        git::diff_added_lines(repo, base, head)
+    }
 }
 
 /// Rust task environment adapter.
@@ -243,7 +271,7 @@ impl RunnerService {
         let snapshot = self
             .engine
             .discovery()
-            .discover(&repoctl_core::DiscoverRequest {
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
             })?;
         let changed_files = self.changed_files(
@@ -266,6 +294,38 @@ impl RunnerService {
         ))
     }
 
+    /// Resolves changed repo-relative files for an explicit list, `base..head` range, or local
+    /// working tree via the configured [`GitProvider`].
+    pub fn changed_files_for_scope(
+        &self,
+        repo: Option<&Path>,
+        base: Option<&str>,
+        head: Option<&str>,
+        explicit: &[RepoRelativePath],
+    ) -> Result<Vec<RepoRelativePath>, RepoctlError> {
+        self.changed_files(repo, base, head, explicit)
+    }
+
+    /// Resolves 1-based added/modified line numbers per file for `--diff-only` inspections.
+    pub fn diff_added_lines(
+        &self,
+        repo: Option<&Path>,
+        base: Option<&str>,
+        head: Option<&str>,
+    ) -> Result<BTreeMap<RepoRelativePath, BTreeSet<u32>>, RepoctlError> {
+        let snapshot = self
+            .engine
+            .discovery()
+            .discover_arc(&repoctl_core::DiscoverRequest {
+                repo: repo.map(Path::to_path_buf),
+            })?;
+        let root = snapshot.root.absolute.as_std_path();
+        if !root.join(".git").exists() {
+            return Ok(BTreeMap::new());
+        }
+        self.git.diff_added_lines(Some(root), base, head)
+    }
+
     /// Plans tasks without executing them.
     pub fn plan_tasks(&self, request: &TaskRunRequest) -> Result<TaskRunPlan, RepoctlError> {
         if request.concurrency.is_some_and(|value| value.get() > 256) {
@@ -276,7 +336,7 @@ impl RunnerService {
         let snapshot = self
             .engine
             .discovery()
-            .discover(&repoctl_core::DiscoverRequest {
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
             })?;
         let affected = if request.affected {
@@ -328,7 +388,7 @@ impl RunnerService {
         let snapshot = self
             .engine
             .discovery()
-            .discover(&repoctl_core::DiscoverRequest {
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
             })?;
         cache::status(snapshot.root.absolute.as_std_path())
@@ -342,7 +402,7 @@ impl RunnerService {
         let snapshot = self
             .engine
             .discovery()
-            .discover(&repoctl_core::DiscoverRequest {
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
             })?;
         cache::prune(snapshot.root.absolute.as_std_path(), request)
@@ -353,11 +413,12 @@ impl RunnerService {
     /// or by reusing cached passes and executing missing/stale tasks.
     pub fn verify(&self, request: &VerifyRequest) -> Result<VerifyReport, RepoctlError> {
         let started = Instant::now();
-        let snapshot = Arc::new(self.engine.discovery().discover(
-            &repoctl_core::DiscoverRequest {
+        let snapshot = self
+            .engine
+            .discovery()
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
-            },
-        )?);
+            })?;
         let scoped = Self::new_with_adapters(
             RepoctlEngine::from_snapshot(Arc::clone(&snapshot)),
             Arc::clone(&self.git),
@@ -433,6 +494,7 @@ impl RunnerService {
             concurrency: request.concurrency,
             dry_run: false,
             fail_fast: request.fail_fast,
+            stream: request.stream,
         };
 
         let mut results = Vec::new();
@@ -606,18 +668,28 @@ impl RunnerService {
 
     /// Runs selected tasks.
     pub fn run_tasks(&self, request: &TaskRunRequest) -> Result<TaskRunReport, RepoctlError> {
-        let snapshot = Arc::new(self.engine.discovery().discover(
-            &repoctl_core::DiscoverRequest {
+        let snapshot = self
+            .engine
+            .discovery()
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
-            },
-        )?);
+            })?;
         let planner = Self::new_with_adapters(
             RepoctlEngine::from_snapshot(Arc::clone(&snapshot)),
             Arc::clone(&self.git),
             Arc::clone(&self.process_runner),
             self.toolchain_adapters.clone(),
         );
-        let plan = planner.plan_tasks(request)?;
+        let mut plan = planner.plan_tasks(request)?;
+        if request.stream {
+            for command in &mut plan.commands {
+                if let (Some(project), Some(workspace), Some(task)) =
+                    (&command.project, &command.workspace, &command.task)
+                {
+                    command.stream_prefix = Some(format!("{project}:{workspace}:{task}"));
+                }
+            }
+        }
         if request.dry_run {
             let diagnostics = if plan.commands.is_empty() {
                 self.no_task_plan_diagnostics(request)?
@@ -743,12 +815,13 @@ impl RunnerService {
             concurrency: None,
             dry_run: true,
             fail_fast: false,
+            stream: false,
         };
         let plan = self.plan_tasks(&task_request)?;
         let snapshot = self
             .engine
             .discovery()
-            .discover(&repoctl_core::DiscoverRequest {
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
             })?;
         let entries = ci::entries(&plan, &snapshot)?;
@@ -777,12 +850,13 @@ impl RunnerService {
             concurrency: None,
             dry_run: true,
             fail_fast: false,
+            stream: false,
         };
         let plan = self.plan_tasks(&task_request)?;
         let snapshot = self
             .engine
             .discovery()
-            .discover(&repoctl_core::DiscoverRequest {
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
             })?;
         let entries = ci::entries(&plan, &snapshot)?;
@@ -797,7 +871,7 @@ impl RunnerService {
         let snapshot = self
             .engine
             .discovery()
-            .discover(&repoctl_core::DiscoverRequest {
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
             })?;
         match request.operation {
@@ -924,7 +998,7 @@ impl RunnerService {
         let snapshot = self
             .engine
             .discovery()
-            .discover(&repoctl_core::DiscoverRequest {
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
             })?;
         let changed_files = self.changed_files(
@@ -948,7 +1022,7 @@ impl RunnerService {
         let snapshot = self
             .engine
             .discovery()
-            .discover(&repoctl_core::DiscoverRequest {
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
             })?;
         let project = snapshot
@@ -979,7 +1053,7 @@ impl RunnerService {
         let snapshot = self
             .engine
             .discovery()
-            .discover(&repoctl_core::DiscoverRequest {
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
             })?;
         let changed_files = self.changed_files(
@@ -1025,7 +1099,7 @@ impl RunnerService {
         let snapshot = self
             .engine
             .discovery()
-            .discover(&repoctl_core::DiscoverRequest {
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
             })?;
         let changed_files = self.changed_files(
@@ -1052,7 +1126,7 @@ impl RunnerService {
         let snapshot = self
             .engine
             .discovery()
-            .discover(&repoctl_core::DiscoverRequest {
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
             })?;
         let changed_files = self.changed_files(
@@ -1091,6 +1165,7 @@ impl RunnerService {
             concurrency: None,
             dry_run: true,
             fail_fast: false,
+            stream: false,
         };
         let task_plan = self.run_tasks(&task_request)?;
         let iac = ops_iac_operations(&snapshot, &affected, &changed_files, &environments)?;
@@ -1224,7 +1299,7 @@ impl RunnerService {
         let snapshot = self
             .engine
             .discovery()
-            .discover(&repoctl_core::DiscoverRequest {
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
             })?;
         let changed_files = self.changed_files(
@@ -1253,7 +1328,7 @@ impl RunnerService {
         let snapshot = self
             .engine
             .discovery()
-            .discover(&repoctl_core::DiscoverRequest {
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
             })?;
         let session_dir = snapshot
@@ -1358,12 +1433,14 @@ impl RunnerService {
                 let root = self
                     .engine
                     .discovery()
-                    .discover(&repoctl_core::DiscoverRequest {
+                    .discover_arc(&repoctl_core::DiscoverRequest {
                         repo: repo.map(Path::to_path_buf),
                     })?
-                    .root;
+                    .root
+                    .clone();
                 if root.absolute.join(".git").exists() {
-                    git::local_changes(Some(root.absolute.as_std_path()))
+                    self.git
+                        .local_changed_files(Some(root.absolute.as_std_path()))
                 } else {
                     Ok(Vec::new())
                 }
@@ -1407,7 +1484,7 @@ impl RunnerService {
                     (Some(base), Some(head)) => {
                         self.git.file_versions(Some(root), base, head, file)?
                     }
-                    _ => Some(git::local_file_versions(root, file)?),
+                    _ => self.git.local_file_versions(root, file)?,
                 };
                 if let Some(projects) = versions.and_then(|versions| {
                     cargo_workspace::affected_projects_with_members(
@@ -1435,7 +1512,7 @@ impl RunnerService {
         }) {
             let versions = match (base, head) {
                 (Some(base), Some(head)) => self.git.file_versions(Some(root), base, head, file)?,
-                _ => Some(git::local_file_versions(root, file)?),
+                _ => self.git.local_file_versions(root, file)?,
             };
             if let Some(projects) = versions.and_then(|versions| {
                 workspace_attribution::pnpm_affected_projects(
@@ -1461,7 +1538,7 @@ impl RunnerService {
         }) {
             let versions = match (base, head) {
                 (Some(base), Some(head)) => self.git.file_versions(Some(root), base, head, file)?,
-                _ => Some(git::local_file_versions(root, file)?),
+                _ => self.git.local_file_versions(root, file)?,
             };
             if let Some(projects) = versions.and_then(|versions| {
                 workspace_attribution::uv_affected_projects(
@@ -1489,7 +1566,7 @@ impl RunnerService {
         let snapshot = self
             .engine
             .discovery()
-            .discover(&repoctl_core::DiscoverRequest {
+            .discover_arc(&repoctl_core::DiscoverRequest {
                 repo: request.repo.clone(),
             })?;
         if request.affected {
@@ -2732,6 +2809,7 @@ fn iac_command(
         program: program.to_string(),
         args,
         env: BTreeMap::new(),
+        stream_prefix: None,
     }
 }
 

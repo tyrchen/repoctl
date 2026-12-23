@@ -221,6 +221,7 @@ fn build_process_command(
         program: task_command.command.program.clone(),
         args: task_command.command.args.clone(),
         env: toolchain_env(workspace, &snapshot.root, toolchain_adapters)?,
+        stream_prefix: None,
     })
 }
 

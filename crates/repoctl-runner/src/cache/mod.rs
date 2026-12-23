@@ -17,8 +17,8 @@ use std::{
 
 use artifacts::{read_entry, restore, snapshot_artifacts};
 use blake3::Hasher;
-pub(crate) use inputs::RuntimeProbeCache;
 use inputs::fingerprint;
+pub(crate) use inputs::{FileDigestCache, RuntimeProbeCache};
 use repoctl_core::{
     CachePruneReport, CachePruneRequest, CacheStatusReport, ProcessCommand, ProcessOutput,
     ProcessRunner, RepoRelativePath, RepoSnapshot, RepoctlError,
@@ -60,7 +60,38 @@ pub(super) fn blobs_dir(root: &Path) -> PathBuf {
     root.join(".repoctl/cache/blobs")
 }
 
+/// Acquires an advisory cross-process lock on `.repoctl/cache/.lock` using Rust's standard
+/// `File::lock_shared` / `File::lock_exclusive` API so concurrent `run`/`verify` and `cache prune`
+/// never race on blob visibility.
+pub(crate) fn acquire_lock(root: &Path, exclusive: bool) -> Result<Option<fs::File>, RepoctlError> {
+    let dir = root.join(".repoctl/cache");
+    if !exclusive && !dir.exists() {
+        return Ok(None);
+    }
+    safe_path(root, &dir)?;
+    fs::create_dir_all(&dir)
+        .map_err(|source| RepoctlError::io(dir.display().to_string(), source))?;
+    let lock_path = dir.join(".lock");
+    safe_path(root, &lock_path)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|source| RepoctlError::io(lock_path.display().to_string(), source))?;
+    if exclusive {
+        file.lock()
+            .map_err(|source| RepoctlError::io(lock_path.display().to_string(), source))?;
+    } else {
+        file.lock_shared()
+            .map_err(|source| RepoctlError::io(lock_path.display().to_string(), source))?;
+    }
+    Ok(Some(file))
+}
+
 pub(crate) fn status(root: &Path) -> Result<CacheStatusReport, RepoctlError> {
+    let _lock = acquire_lock(root, false)?;
     let tasks = tasks_dir(root);
     let blobs = blobs_dir(root);
     let mut task_entries = 0_u64;
@@ -138,6 +169,7 @@ pub(crate) fn prune(
     root: &Path,
     request: &CachePruneRequest,
 ) -> Result<CachePruneReport, RepoctlError> {
+    let _lock = acquire_lock(root, !request.dry_run)?;
     let tasks = tasks_dir(root);
     let blobs = blobs_dir(root);
     let now = SystemTime::now();
@@ -316,6 +348,7 @@ pub(crate) fn probe(
     snapshot: &RepoSnapshot,
     preceding_fingerprints: &[Option<String>],
     runtime_cache: &RuntimeProbeCache,
+    digest_cache: &FileDigestCache,
 ) -> Result<ProbeOutcome, RepoctlError> {
     if !command.execution.cache.enabled {
         return Ok(ProbeOutcome::Uncacheable);
@@ -326,14 +359,16 @@ pub(crate) fn probe(
     {
         return Ok(ProbeOutcome::MissingPrerequisite);
     }
+    let root = snapshot.root.absolute.as_std_path();
+    let _lock = acquire_lock(root, false)?;
     let key = fingerprint(
         runner,
         command,
         snapshot,
         preceding_fingerprints,
         runtime_cache,
+        digest_cache,
     )?;
-    let root = snapshot.root.absolute.as_std_path();
     let dir = root.join(".repoctl/cache/tasks");
     safe_path(root, &dir)?;
     let path = dir.join(format!("{key}.json"));
@@ -354,6 +389,7 @@ pub(super) fn run(
     no_cache: bool,
     preceding_fingerprints: &[Option<String>],
     runtime_cache: &RuntimeProbeCache,
+    digest_cache: &FileDigestCache,
 ) -> Result<ProcessOutput, RepoctlError> {
     if no_cache || !command.execution.cache.enabled {
         return runner.run(command);
@@ -371,29 +407,35 @@ pub(super) fn run(
         );
         return Ok(output);
     }
+    let root = snapshot.root.absolute.as_std_path();
     let key = fingerprint(
         runner,
         command,
         snapshot,
         preceding_fingerprints,
         runtime_cache,
+        digest_cache,
     )?;
-    let root = snapshot.root.absolute.as_std_path();
     let dir = root.join(".repoctl/cache/tasks");
     safe_path(root, &dir)?;
     let path = dir.join(format!("{key}.json"));
     safe_path(root, &path)?;
-    let existed = path.exists();
-    if let Some(entry) = read_entry(root, &path, &key, command) {
-        restore(root, &entry)?;
-        let mut output = entry.output;
-        output.cached = true;
-        return Ok(output);
-    }
+    let existed = {
+        let _lock = acquire_lock(root, false)?;
+        let existed = path.exists();
+        if let Some(entry) = read_entry(root, &path, &key, command) {
+            restore(root, &entry)?;
+            let mut output = entry.output;
+            output.cached = true;
+            return Ok(output);
+        }
+        existed
+    };
     let mut output = runner.run(command)?;
     if output.status != 0 {
         return Ok(output);
     }
+    let _lock = acquire_lock(root, false)?;
     let artifacts = snapshot_artifacts(root, &command.execution.cache.outputs)?;
     output.fingerprint = Some(artifact_fingerprint(&key, &artifacts));
     if existed {

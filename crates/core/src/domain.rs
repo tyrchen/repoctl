@@ -927,6 +927,37 @@ pub struct CodeSizeSkippedReason {
 pub struct RepoInspectionConfig {
     /// Code-size inspection configuration.
     pub code_size: CodeSizeConfig,
+    /// Source-level boundary and safety guard configuration.
+    #[serde(default)]
+    pub guard: CodeGuardConfig,
+}
+
+/// Source-level code guard configuration.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeGuardConfig {
+    /// Enables code guard inspection.
+    pub enabled: bool,
+    /// Per-rule policy mode overrides (`deny` -> Error, `warn` -> Warning, `allow` -> suppress).
+    #[serde(default)]
+    pub rules: BTreeMap<String, PolicyMode>,
+    /// Case-sensitive substrings exempted from secret-leak detection (for example test fixtures).
+    #[serde(default)]
+    pub allow_secret_patterns: Vec<String>,
+    /// Repo-relative exclusion globs skipped by `inspect guard`.
+    #[serde(default)]
+    pub excludes: Vec<RepoGlob>,
+}
+
+impl Default for CodeGuardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            rules: BTreeMap::new(),
+            allow_secret_patterns: Vec::new(),
+            excludes: Vec::new(),
+        }
+    }
 }
 
 /// Code-size inspection configuration.
@@ -2220,6 +2251,9 @@ pub struct TaskRunRequest {
     /// Stop scheduling new tasks after the first task failure.
     #[serde(default)]
     pub fail_fast: bool,
+    /// Stream command stdout/stderr in real time with `[project:workspace:task]` prefixes.
+    #[serde(default)]
+    pub stream: bool,
 }
 
 /// Task run plan.
@@ -2297,6 +2331,9 @@ pub struct ProcessCommand {
     pub args: Vec<String>,
     /// Environment overlay.
     pub env: BTreeMap<String, String>,
+    /// Optional real-time stderr log prefix for `--stream` execution (excluded from cache keys).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_prefix: Option<String>,
 }
 
 /// Process output from a runner.
@@ -3137,6 +3174,9 @@ pub struct CodeGuardRequest {
     /// Include test files and inline test modules for non-secret checks.
     #[serde(default)]
     pub include_tests: bool,
+    /// Report only findings on lines added or modified in the current Git diff.
+    #[serde(default)]
+    pub diff_only: bool,
     /// Process exit behavior.
     pub fail_on: InspectionFailOn,
 }
@@ -3281,6 +3321,9 @@ pub struct VerifyRequest {
     pub fail_fast: bool,
     /// Maximum task concurrency when executing missing tasks.
     pub concurrency: Option<NonZeroU32>,
+    /// Stream command stdout/stderr in real time with `[project:workspace:task]` prefixes.
+    #[serde(default)]
+    pub stream: bool,
 }
 
 /// Verification status for one required task.
@@ -3340,6 +3383,90 @@ pub struct VerifyReport {
     pub diagnostics: Vec<Diagnostic>,
     /// Total verification duration in milliseconds.
     pub duration_millis: u64,
+}
+
+/// Category of an automated repository fix.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FixKind {
+    /// Add `publish = false` / `"private": true` to non-public package manifests.
+    Privacy,
+    /// Add workspace-discovered cross-project dependencies to `project.yaml` `depends_on`.
+    Deps,
+    /// Synchronize generated agent skills.
+    Skills,
+}
+
+/// Request for automated repository fixes (`repoctl fix`).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FixRequest {
+    /// Optional starting path or explicit repo root.
+    pub repo: Option<PathBuf>,
+    /// Preview planned edits without modifying files.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Optional subset of fix categories (`privacy`, `deps`, `skills`).
+    #[serde(default)]
+    pub only: Vec<FixKind>,
+}
+
+/// One applied or planned fix action.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FixAction {
+    /// Fix category.
+    pub kind: FixKind,
+    /// Target repo-relative file path.
+    pub path: RepoRelativePath,
+    /// Human-readable description of the change.
+    pub summary: String,
+    /// Whether the change was written (`false` under `--dry-run`).
+    pub applied: bool,
+}
+
+/// Report returned by `repoctl fix`.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FixReport {
+    /// Whether this was a dry run.
+    pub dry_run: bool,
+    /// Planned or applied actions.
+    pub actions: Vec<FixAction>,
+    /// Diagnostics encountered during fixing.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Request to install managed Git and/or coding-agent guard hooks (`repoctl hooks install`).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HooksInstallRequest {
+    /// Optional starting path or explicit repo root.
+    pub repo: Option<PathBuf>,
+    /// Install Git `pre-commit` and `pre-push` hooks.
+    #[serde(default)]
+    pub git: bool,
+    /// Install coding-agent hook helper script and JSON config snippet under `.repoctl/hooks/`.
+    #[serde(default)]
+    pub agent: bool,
+    /// Overwrite existing unmanaged hook files.
+    #[serde(default)]
+    pub force: bool,
+    /// Preview planned files without writing to disk.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// Report returned by `repoctl hooks install`.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HooksInstallReport {
+    /// Whether this was a dry run.
+    pub dry_run: bool,
+    /// Planned or written hook file operations.
+    pub operations: Vec<FileOperation>,
+    /// Diagnostics (for example refusal to overwrite unmanaged hooks without `--force`).
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 /// Overall doctor status.

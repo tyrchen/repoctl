@@ -26,13 +26,14 @@ use repoctl::{
     CodeLanguage, CodeSizeFinding, CodeSizeInspectionReport, CodeSizeInspectionRequest,
     CodeSizeInspectionSummary, CodeSizeRankEntry, CodeSizeRuleKind, CodeSizeScope,
     CodegenCheckReport, CodegenCheckRequest, DependencyRewriteMode, Diagnostic, DoctorReport,
-    DoctorRequest, DoctorStatus, ExplainReport, ExplainRequest, FileOperation, GraphPrintReport,
-    GraphPrintRequest, GraphValidateRequest, GuardEditReport, GuardEditRequest,
-    HygieneCheckRequest, HygieneCleanRequest, HygieneReport, IacFacadeReport, IacFacadeRequest,
-    IacProvider, InitPlan, InitProfile, InitRequest, InspectionFailOn, NewProjectRequest,
-    OpsJournalAction, OpsJournalReport, OpsJournalRequest, OpsPlan, OpsPlanRequest,
-    OpsReconcileReport, OpsReconcileRequest, OpsVerifyReport, OpsVerifyRequest, OwnerHandle,
-    PrSummary, PrSummaryRequest, ProcessCommand, ProjectKind, ProjectName, ProtoFacadeReport,
+    DoctorRequest, DoctorStatus, ExplainReport, ExplainRequest, FileOperation, FixKind, FixReport,
+    FixRequest, GraphPrintReport, GraphPrintRequest, GraphValidateRequest, GuardEditReport,
+    GuardEditRequest, HooksInstallReport, HooksInstallRequest, HygieneCheckRequest,
+    HygieneCleanRequest, HygieneReport, IacFacadeReport, IacFacadeRequest, IacProvider, InitPlan,
+    InitProfile, InitRequest, InspectionFailOn, NewProjectRequest, OpsJournalAction,
+    OpsJournalReport, OpsJournalRequest, OpsPlan, OpsPlanRequest, OpsReconcileReport,
+    OpsReconcileRequest, OpsVerifyReport, OpsVerifyRequest, OwnerHandle, PrSummary,
+    PrSummaryRequest, ProcessCommand, ProjectKind, ProjectName, ProtoFacadeReport,
     ProtoFacadeRequest, ProtoOperation, ProtoPackageName, ProviderCapabilityReport,
     ProviderCapabilityRequest, RenderPlan, RepoLayout, RepoName, RepoRelativePath, Repoctl,
     RepoctlError, Severity, SkillsFacadeRequest, TaskName, TaskRunReport, TaskRunRequest,
@@ -42,6 +43,7 @@ use repoctl::{
 };
 
 mod interactive;
+mod sarif;
 
 use interactive::{InteractiveArgs, NewProjectPromptContext, normalize_new_project_path};
 
@@ -202,6 +204,9 @@ enum Command {
         /// Stop scheduling new tasks after the first task failure.
         #[arg(long)]
         fail_fast: bool,
+        /// Stream command output in real time with `[project:workspace:task]` prefixes.
+        #[arg(long)]
+        stream: bool,
         /// Maximum task concurrency.
         #[arg(long)]
         concurrency: Option<NonZeroU32>,
@@ -270,6 +275,9 @@ enum Command {
         /// Stop scheduling new tasks after the first failure.
         #[arg(long)]
         fail_fast: bool,
+        /// Stream command output in real time with `[project:workspace:task]` prefixes.
+        #[arg(long)]
+        stream: bool,
         /// Maximum task concurrency when executing missing tasks.
         #[arg(long)]
         concurrency: Option<NonZeroU32>,
@@ -334,6 +342,32 @@ enum Command {
     Cache {
         #[command(subcommand)]
         command: CacheCommand,
+    },
+    /// Automatically fix package privacy, undeclared dependencies, and drifted skills.
+    Fix {
+        /// Repository root or path inside the repo.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Preview planned fixes without writing files.
+        #[arg(long)]
+        dry_run: bool,
+        /// Comma-separated subset of fix kinds (`privacy`, `deps`, `skills`).
+        #[arg(long, value_enum, value_delimiter = ',')]
+        only: Vec<FixKindArg>,
+        /// Output format.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
+    },
+    /// Install managed Git and coding-agent guard hooks.
+    Hooks {
+        #[command(subcommand)]
+        command: HooksCommand,
+    },
+    /// Export JSON Schema for `repo.yaml` or `project.yaml` manifests.
+    Schema {
+        /// Target manifest schema (`repo` or `project`).
+        #[arg(value_enum)]
+        target: SchemaTargetArg,
     },
     /// Generate shell completion scripts.
     Completions {
@@ -704,6 +738,9 @@ enum InspectCommand {
         /// Include test files and inline test modules for non-secret checks.
         #[arg(long)]
         include_tests: bool,
+        /// Report only findings on lines added or modified in the current Git diff.
+        #[arg(long)]
+        diff_only: bool,
         /// Process exit behavior.
         #[arg(long, value_enum, default_value_t = InspectionFailOnArg::Error)]
         fail_on: InspectionFailOnArg,
@@ -1068,11 +1105,51 @@ enum DiagramFormat {
     Mermaid,
 }
 
+#[derive(Debug, Subcommand)]
+enum HooksCommand {
+    /// Install managed Git (`pre-commit`, `pre-push`) and/or coding-agent guard hooks.
+    Install {
+        /// Repository root or path inside the repo.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Install Git `pre-commit` and `pre-push` hooks (default if neither `--git` nor `--agent`
+        /// is set).
+        #[arg(long)]
+        git: bool,
+        /// Install coding-agent hook helper script and JSON config under `.repoctl/hooks/`.
+        #[arg(long)]
+        agent: bool,
+        /// Overwrite existing unmanaged hook files.
+        #[arg(long)]
+        force: bool,
+        /// Plan hook files without writing to disk.
+        #[arg(long)]
+        dry_run: bool,
+        /// Output format.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+enum SchemaTargetArg {
+    Repo,
+    Project,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+enum FixKindArg {
+    Privacy,
+    Deps,
+    Skills,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum OutputFormat {
     Human,
     Json,
     GithubActions,
+    Sarif,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -1335,6 +1412,7 @@ fn run() -> Result<ExitCode, RepoctlError> {
             head,
             dry_run,
             fail_fast,
+            stream,
             concurrency,
             format,
         } => {
@@ -1351,6 +1429,7 @@ fn run() -> Result<ExitCode, RepoctlError> {
                 concurrency,
                 dry_run,
                 fail_fast,
+                stream,
             })?;
             render_task_report(&report, format)?;
             Ok(exit_for_diagnostics(&report.diagnostics))
@@ -1415,6 +1494,7 @@ fn run() -> Result<ExitCode, RepoctlError> {
                         concurrency: None,
                         dry_run,
                         fail_fast: false,
+                        stream: false,
                     },
                     install,
                 )?;
@@ -1587,6 +1667,7 @@ fn run() -> Result<ExitCode, RepoctlError> {
                 changed_files,
                 languages,
                 include_tests,
+                diff_only,
                 fail_on,
                 format,
             } => {
@@ -1596,7 +1677,7 @@ fn run() -> Result<ExitCode, RepoctlError> {
                     !parsed_changed_files.is_empty() || (base.is_some() && head.is_some());
                 let effective_scope = scope.map_or_else(
                     || {
-                        if has_change_scope {
+                        if has_change_scope || diff_only {
                             CodeSizeScope::Changed
                         } else {
                             CodeSizeScope::All
@@ -1612,6 +1693,7 @@ fn run() -> Result<ExitCode, RepoctlError> {
                     changed_files: parsed_changed_files,
                     languages: languages.into_iter().map(Into::into).collect(),
                     include_tests,
+                    diff_only,
                     fail_on,
                 };
                 let report = repoctl.inspect_code_guard(request)?;
@@ -1652,6 +1734,7 @@ fn run() -> Result<ExitCode, RepoctlError> {
             projects,
             check_only,
             fail_fast,
+            stream,
             concurrency,
             format,
         } => {
@@ -1665,6 +1748,7 @@ fn run() -> Result<ExitCode, RepoctlError> {
                 check_only,
                 fail_fast,
                 concurrency,
+                stream,
             })?;
             render_verify_report(&report, format)?;
             Ok(if report.verified {
@@ -1962,6 +2046,48 @@ fn run() -> Result<ExitCode, RepoctlError> {
                 Ok(ExitCode::SUCCESS)
             }
         },
+        Command::Fix {
+            repo,
+            dry_run,
+            only,
+            format,
+        } => {
+            let report = repoctl.fix(FixRequest {
+                repo,
+                dry_run,
+                only: only.into_iter().map(Into::into).collect(),
+            })?;
+            render_fix_report(&report, format)?;
+            Ok(exit_for_diagnostics(&report.diagnostics))
+        }
+        Command::Hooks { command } => match command {
+            HooksCommand::Install {
+                repo,
+                git,
+                agent,
+                force,
+                dry_run,
+                format,
+            } => {
+                let report = repoctl.hooks_install(HooksInstallRequest {
+                    repo,
+                    git,
+                    agent,
+                    force,
+                    dry_run,
+                })?;
+                render_hooks_install_report(&report, format)?;
+                Ok(exit_for_diagnostics(&report.diagnostics))
+            }
+        },
+        Command::Schema { target } => {
+            let schema = match target {
+                SchemaTargetArg::Repo => Repoctl::schema_repo()?,
+                SchemaTargetArg::Project => Repoctl::schema_project()?,
+            };
+            write_stdout(&format!("{schema}\n"))?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Completions { shell } => {
             let mut cmd = Cli::command();
             generate(shell, &mut cmd, "repoctl", &mut io::stdout());
@@ -2239,10 +2365,20 @@ fn parse_project_kind_arg(value: &str) -> Result<ProjectKind, RepoctlError> {
     }
 }
 
+impl From<FixKindArg> for FixKind {
+    fn from(value: FixKindArg) -> Self {
+        match value {
+            FixKindArg::Privacy => Self::Privacy,
+            FixKindArg::Deps => Self::Deps,
+            FixKindArg::Skills => Self::Skills,
+        }
+    }
+}
+
 fn adoption_output_format(format: OutputFormat) -> AdoptionOutputFormat {
     match format {
         OutputFormat::Human => AdoptionOutputFormat::Human,
-        OutputFormat::Json => AdoptionOutputFormat::Json,
+        OutputFormat::Json | OutputFormat::Sarif => AdoptionOutputFormat::Json,
         OutputFormat::GithubActions => AdoptionOutputFormat::GitHubActions,
     }
 }
@@ -2307,7 +2443,7 @@ fn parse_template_input_value(value: &str) -> serde_json::Value {
 
 fn render_init_plan(plan: &InitPlan, format: OutputFormat) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(plan),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => write_json(plan),
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(&mut output, "Repository initialization plan");
@@ -2321,7 +2457,7 @@ fn render_init_plan(plan: &InitPlan, format: OutputFormat) -> Result<(), Repoctl
 
 fn render_render_plan(plan: &RenderPlan, format: OutputFormat) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(plan),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => write_json(plan),
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(&mut output, "Planned changes");
@@ -2338,6 +2474,7 @@ fn render_validation_report(
     success_message: &str,
 ) -> Result<(), RepoctlError> {
     match format {
+        OutputFormat::Sarif => write_json(&sarif::diagnostics_to_sarif(&report.diagnostics)),
         OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
         OutputFormat::Human => {
             if report.diagnostics.is_empty() {
@@ -2354,7 +2491,9 @@ fn render_skills_report(
     format: OutputFormat,
 ) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             if report.diagnostics.is_empty() {
                 return write_stdout("Skills are in sync.\n");
@@ -2377,6 +2516,7 @@ fn render_doctor_report(
     agent: bool,
 ) -> Result<(), RepoctlError> {
     match format {
+        OutputFormat::Sarif => write_json(&sarif::doctor_to_sarif(report)),
         OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
         OutputFormat::Human => {
             if agent {
@@ -2514,7 +2654,9 @@ fn doctor_status_label(status: &DoctorStatus) -> &'static str {
 
 fn render_graph_print(report: &GraphPrintReport, format: OutputFormat) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(&mut output, "Repository graph");
@@ -2555,7 +2697,9 @@ fn render_graph_print(report: &GraphPrintReport, format: OutputFormat) -> Result
 
 fn render_explain(report: &ExplainReport, format: OutputFormat) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             if !report.diagnostics.is_empty() {
                 return render_diagnostics(&report.diagnostics);
@@ -2595,7 +2739,9 @@ fn render_explain(report: &ExplainReport, format: OutputFormat) -> Result<(), Re
 
 fn render_affected(report: &AffectedReport, format: OutputFormat) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(&mut output, "Affected summary");
@@ -2653,7 +2799,9 @@ fn render_affected(report: &AffectedReport, format: OutputFormat) -> Result<(), 
 
 fn render_task_report(report: &TaskRunReport, format: OutputFormat) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(&mut output, "Task report");
@@ -2718,7 +2866,9 @@ fn render_cache_status(
     format: OutputFormat,
 ) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(&mut output, "Task cache status");
@@ -2740,7 +2890,9 @@ fn render_cache_status(
 
 fn render_cache_prune(report: &CachePruneReport, format: OutputFormat) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(
@@ -2769,7 +2921,7 @@ fn render_cache_prune(report: &CachePruneReport, format: OutputFormat) -> Result
 fn render_ci_matrix(report: &CiMatrixReport, format: OutputFormat) -> Result<(), RepoctlError> {
     match format {
         OutputFormat::GithubActions => write_json(&report.github_actions),
-        OutputFormat::Json => write_json(report),
+        OutputFormat::Json | OutputFormat::Sarif => write_json(report),
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(&mut output, "CI matrix");
@@ -2796,7 +2948,9 @@ fn render_ci_matrix(report: &CiMatrixReport, format: OutputFormat) -> Result<(),
 
 fn render_ci_workflow(report: &CiWorkflowReport, format: OutputFormat) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(&mut output, "CI workflow");
@@ -2820,7 +2974,7 @@ fn render_ci_workflow(report: &CiWorkflowReport, format: OutputFormat) -> Result
 
 fn render_adoption_plan(plan: &AdoptionPlan, format: OutputFormat) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(plan),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => write_json(plan),
         OutputFormat::Human => {
             let mut output = String::new();
             let selected = plan.sources.iter().filter(|source| !source.skipped).count();
@@ -2925,7 +3079,9 @@ fn render_adoption_plan(plan: &AdoptionPlan, format: OutputFormat) -> Result<(),
 
 fn render_hygiene_report(report: &HygieneReport, format: OutputFormat) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(&mut output, "Hygiene");
@@ -2944,7 +3100,9 @@ fn render_template_list(
     format: OutputFormat,
 ) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => write_stdout(&format_template_list_human(report)),
     }
 }
@@ -2962,6 +3120,7 @@ fn render_code_size_report(
     format: OutputFormat,
 ) -> Result<(), RepoctlError> {
     match format {
+        OutputFormat::Sarif => write_json(&sarif::code_size_to_sarif(report)),
         OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
         OutputFormat::Human => write_stdout(&format_code_size_report_human(report)),
     }
@@ -3049,6 +3208,7 @@ fn render_code_guard_report(
     format: OutputFormat,
 ) -> Result<(), RepoctlError> {
     match format {
+        OutputFormat::Sarif => write_json(&sarif::code_guard_to_sarif(report)),
         OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
         OutputFormat::Human => {
             let mut output = String::new();
@@ -3114,7 +3274,9 @@ fn render_guard_edit_report(
     format: OutputFormat,
 ) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(&mut output, "Edit guard");
@@ -3165,7 +3327,9 @@ fn render_guard_edit_report(
 
 fn render_verify_report(report: &VerifyReport, format: OutputFormat) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(
@@ -3223,12 +3387,91 @@ fn verify_status_label(status: VerifyTaskStatus) -> &'static str {
     }
 }
 
+fn render_fix_report(report: &FixReport, format: OutputFormat) -> Result<(), RepoctlError> {
+    match format {
+        OutputFormat::Sarif => write_json(&sarif::diagnostics_to_sarif(&report.diagnostics)),
+        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Human => {
+            let mut output = String::new();
+            append_title(
+                &mut output,
+                if report.dry_run {
+                    "Repository fixes (dry-run)"
+                } else {
+                    "Repository fixes"
+                },
+            );
+            if report.actions.is_empty() {
+                output.push_str("Nothing to fix.\n");
+            } else {
+                append_table(
+                    &mut output,
+                    &format!("Actions ({})", report.actions.len()),
+                    &["Kind", "Status", "Path", "Summary"],
+                    report
+                        .actions
+                        .iter()
+                        .map(|action| {
+                            vec![
+                                fix_kind_label(action.kind).to_string(),
+                                if action.applied {
+                                    "applied".to_string()
+                                } else {
+                                    "planned".to_string()
+                                },
+                                action.path.to_string(),
+                                action.summary.clone(),
+                            ]
+                        })
+                        .collect(),
+                );
+            }
+            append_diagnostics(&mut output, &report.diagnostics);
+            write_stdout(&output)
+        }
+    }
+}
+
+fn fix_kind_label(kind: FixKind) -> &'static str {
+    match kind {
+        FixKind::Privacy => "privacy",
+        FixKind::Deps => "deps",
+        FixKind::Skills => "skills",
+    }
+}
+
+fn render_hooks_install_report(
+    report: &HooksInstallReport,
+    format: OutputFormat,
+) -> Result<(), RepoctlError> {
+    match format {
+        OutputFormat::Sarif => write_json(&sarif::diagnostics_to_sarif(&report.diagnostics)),
+        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Human => {
+            let mut output = String::new();
+            append_title(
+                &mut output,
+                if report.dry_run {
+                    "Hooks installation (dry-run)"
+                } else {
+                    "Hooks installation"
+                },
+            );
+            append_operation_table(&mut output, "Hooks", &report.operations);
+            append_diagnostics(&mut output, &report.diagnostics);
+            write_stdout(&output)
+        }
+    }
+}
+
 fn render_proto_report(
     report: &ProtoFacadeReport,
     format: OutputFormat,
 ) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(&mut output, "Proto report");
@@ -3251,21 +3494,27 @@ fn render_proto_report(
 
 fn render_ai_context(report: &AiContext, format: OutputFormat) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => write_json(&report.payload),
     }
 }
 
 fn render_pr_summary(report: &PrSummary, format: OutputFormat) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => write_stdout(&report.markdown),
     }
 }
 
 fn render_iac_report(report: &IacFacadeReport, format: OutputFormat) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(&mut output, "IaC plan");
@@ -3279,7 +3528,7 @@ fn render_iac_report(report: &IacFacadeReport, format: OutputFormat) -> Result<(
 
 fn render_ops_plan(plan: &OpsPlan, format: OutputFormat) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(plan),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => write_json(plan),
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(&mut output, "Operations plan");
@@ -3388,7 +3637,9 @@ fn render_ops_verify_report(
     format: OutputFormat,
 ) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(&mut output, "Operations verification");
@@ -3409,7 +3660,9 @@ fn render_ops_reconcile_report(
     format: OutputFormat,
 ) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(&mut output, "Manual-state reconciliation");
@@ -3442,7 +3695,9 @@ fn render_ops_journal_report(
     format: OutputFormat,
 ) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             if let Some(markdown) = &report.markdown {
                 return write_stdout(markdown);
@@ -3467,7 +3722,9 @@ fn render_provider_capabilities(
     format: OutputFormat,
 ) -> Result<(), RepoctlError> {
     match format {
-        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Json | OutputFormat::GithubActions | OutputFormat::Sarif => {
+            write_json(report)
+        }
         OutputFormat::Human => {
             let mut output = String::new();
             append_title(&mut output, "Provider capabilities");

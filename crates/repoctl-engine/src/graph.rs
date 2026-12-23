@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
+    thread,
 };
 
 use repoctl_core::{
@@ -129,8 +130,36 @@ impl GraphBuilder for DefaultGraphBuilder {
                 }
             }
         }
-        for inspector in &self.inspectors {
-            for discovered in inspector.inspect_all(&input)? {
+        let discovered_batches: Vec<Result<Vec<repoctl_core::DiscoveredEdge>, RepoctlError>> =
+            if self.inspectors.len() <= 1 {
+                self.inspectors
+                    .iter()
+                    .map(|inspector| inspector.inspect_all(&input))
+                    .collect()
+            } else {
+                thread::scope(|scope| {
+                    let handles = self
+                        .inspectors
+                        .iter()
+                        .map(|inspector| {
+                            let input_ref = &input;
+                            scope.spawn(move || inspector.inspect_all(input_ref))
+                        })
+                        .collect::<Vec<_>>();
+                    handles
+                        .into_iter()
+                        .map(|handle| {
+                            handle.join().unwrap_or_else(|_| {
+                                Err(RepoctlError::Internal(
+                                    "workspace inspector worker panicked".to_string(),
+                                ))
+                            })
+                        })
+                        .collect()
+                })
+            };
+        for batch in discovered_batches {
+            for discovered in batch? {
                 graph
                     .edges
                     .push(repoctl_core::discovered_to_graph_edge(&discovered));

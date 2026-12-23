@@ -8,8 +8,8 @@ use serde::Deserialize;
 use crate::{
     diagnostic::{Diagnostic, RepoctlError, Severity},
     domain::{
-        AgentInstructions, AgentSkills, CdnSpec, CodeLanguage, CodeSizeConfig, CodeSizeOverride,
-        CodeSizeRuleConfig, CodeSizeRuleConfigPatch, CodeSizeRuleConfigPatchSet,
+        AgentInstructions, AgentSkills, CdnSpec, CodeGuardConfig, CodeLanguage, CodeSizeConfig,
+        CodeSizeOverride, CodeSizeRuleConfig, CodeSizeRuleConfigPatch, CodeSizeRuleConfigPatchSet,
         CodeSizeRuleConfigSet, CommandSpec, DeploySpec, GeneratedCodeInspectionMode,
         GeneratedCodePolicy, IacProvider, IacSpec, ManualStateRecord, OwnerHandle, PolicyMode,
         ProbeExpectation, ProbeSpec, ProcessCommand, ProjectAiSpec, ProjectAreas,
@@ -59,6 +59,22 @@ impl ManifestSource {
             bytes: bytes.into(),
         }
     }
+}
+
+/// Returns the pretty-printed JSON Schema for `repo.yaml` (`company.repo/v1`).
+pub fn repo_manifest_schema_json() -> Result<String, RepoctlError> {
+    let schema = schema_for!(RawRepoManifest);
+    serde_json::to_string_pretty(&schema).map_err(|error| {
+        RepoctlError::Internal(format!("failed to serialize repo schema: {error}"))
+    })
+}
+
+/// Returns the pretty-printed JSON Schema for `project.yaml` (`company.project/v1`).
+pub fn project_manifest_schema_json() -> Result<String, RepoctlError> {
+    let schema = schema_for!(RawProjectManifest);
+    serde_json::to_string_pretty(&schema).map_err(|error| {
+        RepoctlError::Internal(format!("failed to serialize project schema: {error}"))
+    })
 }
 
 /// YAML-backed manifest parser using `serde_norway`.
@@ -380,6 +396,21 @@ struct RawProdChangePolicy {
 struct RawRepoInspection {
     #[serde(default)]
     code_size: RawCodeSizeConfig,
+    #[serde(default)]
+    guard: RawCodeGuardConfig,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+struct RawCodeGuardConfig {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    rules: BTreeMap<String, String>,
+    #[serde(default)]
+    allow_secret_patterns: Vec<String>,
+    #[serde(default)]
+    excludes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -447,7 +478,52 @@ impl RawRepoInspection {
     fn into_domain(self) -> Result<RepoInspectionConfig, Diagnostic> {
         Ok(RepoInspectionConfig {
             code_size: self.code_size.into_domain()?,
+            guard: self.guard.into_domain()?,
         })
+    }
+}
+
+impl RawCodeGuardConfig {
+    fn into_domain(self) -> Result<CodeGuardConfig, Diagnostic> {
+        let mut config = CodeGuardConfig::default();
+        if let Some(enabled) = self.enabled {
+            config.enabled = enabled;
+        }
+        for (rule, mode) in bounded_map(self.rules, 64, "manifest.inspection.guard.too_many_rules")?
+        {
+            if rule.is_empty() || rule.len() > 128 {
+                return Err(Diagnostic::error(
+                    "manifest.inspection.guard.rule_invalid",
+                    "guard rule name must be 1..=128 bytes",
+                ));
+            }
+            config.rules.insert(rule, parse_policy_mode(&mode)?);
+        }
+        if self.allow_secret_patterns.len() > 64 {
+            return Err(Diagnostic::error(
+                "manifest.inspection.guard.too_many_secret_patterns",
+                "inspection.guard.allow_secret_patterns cannot exceed 64 entries",
+            ));
+        }
+        for pattern in self.allow_secret_patterns {
+            if pattern.is_empty() || pattern.len() > 256 {
+                return Err(Diagnostic::error(
+                    "manifest.inspection.guard.secret_pattern_invalid",
+                    "allow_secret_patterns entries must be 1..=256 bytes",
+                ));
+            }
+            config.allow_secret_patterns.push(pattern);
+        }
+        if self.excludes.len() > 64 {
+            return Err(Diagnostic::error(
+                "manifest.inspection.guard.too_many_excludes",
+                "inspection.guard.excludes cannot exceed 64 entries",
+            ));
+        }
+        for glob in self.excludes {
+            config.excludes.push(RepoGlob::new(glob)?);
+        }
+        Ok(config)
     }
 }
 

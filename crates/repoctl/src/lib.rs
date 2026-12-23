@@ -12,6 +12,8 @@
 
 mod adoption;
 mod ci;
+mod fix;
+mod hooks;
 use std::{
     fmt::Write as _,
     fs,
@@ -510,6 +512,29 @@ impl Repoctl {
         self.runner.verify(&request)
     }
 
+    /// Runs automated repository fixes for package privacy, undeclared dependencies, and skills.
+    pub fn fix(&self, request: FixRequest) -> Result<FixReport, RepoctlError> {
+        fix::run_fix(self, request)
+    }
+
+    /// Installs managed Git and/or coding-agent guard hooks.
+    pub fn hooks_install(
+        &self,
+        request: HooksInstallRequest,
+    ) -> Result<HooksInstallReport, RepoctlError> {
+        hooks::install_hooks(request)
+    }
+
+    /// Returns the JSON Schema for `repo.yaml` (`company.repo/v1`).
+    pub fn schema_repo() -> Result<String, RepoctlError> {
+        repo_manifest_schema_json()
+    }
+
+    /// Returns the JSON Schema for `project.yaml` (`company.project/v1`).
+    pub fn schema_project() -> Result<String, RepoctlError> {
+        project_manifest_schema_json()
+    }
+
     /// Builds a PR summary.
     pub fn pr_summary(&self, request: PrSummaryRequest) -> Result<PrSummary, RepoctlError> {
         let mut summary = self.runner.pr_summary(&request)?;
@@ -945,6 +970,7 @@ impl Repoctl {
                 changed_files,
                 languages: Vec::new(),
                 include_tests: false,
+                diff_only: false,
                 fail_on: InspectionFailOn::Never,
             })
             .map(|report| {

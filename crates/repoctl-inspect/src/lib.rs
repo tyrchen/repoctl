@@ -96,7 +96,7 @@ impl InspectorService {
         request: &CodeSizeInspectionRequest,
     ) -> Result<CodeSizeInspectionReport, RepoctlError> {
         let started = Instant::now();
-        let snapshot = self.engine.discovery().discover(&DiscoverRequest {
+        let snapshot = self.engine.discovery().discover_arc(&DiscoverRequest {
             repo: request.repo.clone(),
         })?;
         let config = snapshot.repo_manifest.inspection.code_size.clone();
