@@ -3,28 +3,98 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 ---
-## [unreleased]
+## [0.13.0](https://github.com/compare/v0.7.5..v0.13.0) - 2026-12-23
 
 ### Bug Fixes
 
-- **(runner)** hand toolchains absolute target and cache directories (#6) - ([51b3ab1](https://github.com/commit/51b3ab12d4630c7b13ee84052c3e341acc90a011)) - Tyr Chen
-- **(scaffold)** omit protos/ from generated skills when repo.yaml has no protos block (#10) - ([cad2825](https://github.com/commit/cad282512df69f14d9e0cd2418e5ea5a61c4ad12)) - Tyr Chen
-- **(scaffold)** stop generating docs/index.md in init and new projects - ([a5cb3e2](https://github.com/commit/a5cb3e24a66abec5f6cbce30ff11cd68ce3a6f38)) - Tyr Chen
-- keep generated CI version test in sync - ([0295d14](https://github.com/commit/0295d140f9aee748d3d7164a971674884ac6f336)) - Tyr Chen
+- **(inspect)** support TypeScript type-only star exports (#11) - ([cc74fe1](https://github.com/commit/cc74fe124b628e211baa24b83d1a161dc8bab159)) - Tyr Chen
+- **(inspect)** align branch ranges and parse import-type calls (0.7.7) (#12) - ([77a9bb2](https://github.com/commit/77a9bb2608113b03aeb9b2a1ab1cc7eb70a6b20d)) - Tyr Chen
+- **(pages)** fix inline code contrast on dark keynote stage and SVG badge overlap - ([92f48f0](https://github.com/commit/92f48f0fbe06d9f977c653b3c6e2e22f696ffe70)) - Tyr Chen
+- **(runner)** hand toolchains absolute target and cache directories (#6) - ([6bf70d2](https://github.com/commit/6bf70d2dec99d8db0de6540b231fabd483bffbc6)) - Tyr Chen
+- **(scaffold)** omit protos/ from generated skills when repo.yaml has no protos block (#10) - ([4dbb1c2](https://github.com/commit/4dbb1c2dbcb515600c22b47bc492f1fea92aab4e)) - Tyr Chen
+- **(scaffold)** stop generating docs/index.md in init and new projects - ([ee3d81a](https://github.com/commit/ee3d81a9571b7c19a935bb2a64823231a6d03ed9)) - Tyr Chen
+- fix init target directory - ([191400e](https://github.com/commit/191400eba661dceb05abe5e472d337821efac265)) - Tyr Chen
+- keep generated CI version test in sync - ([d8339ff](https://github.com/commit/d8339ff7fa8282995566663a43d3fef9c1693df8)) - Tyr Chen
+- shared build attribution and scoped provider diagnostics (0.7.8) (#13) - ([814f0dc](https://github.com/commit/814f0dc89dfd97c375604128e41f893378031dd0)) - Tyr Chen
+
+### Documentation
+
+- expand README and guides - ([81e90bb](https://github.com/commit/81e90bbb30f0749c2c60fd23cc8af915ee841713)) - Tyr Chen
 
 ### Features
 
-- **(runner)** attribute root Cargo workspace changes to the projects they reach (#8) - ([621b89a](https://github.com/commit/621b89af89aff5c19b335aab1d1f87596cd9af6f)) - Tyr Chen
-- **(scaffold)** join new crates to a root Cargo workspace (#9) - ([df9b9c0](https://github.com/commit/df9b9c068ad568302d7358c5118f5812d5cdf07a)) - Tyr Chen
+- **(ai)** render agent instructions from Clade (ai.instructions: clade) (0.9.0) (#15) - ([28e16fd](https://github.com/commit/28e16fd0c2245c5f753a6994e0c7d601975a0ad7)) - Tyr Chen
+- **(ai)** one harness-neutral skill copy when Clade materializes skills (0.10.0) (#16) - ([7e9f769](https://github.com/commit/7e9f7690e035804a3dfda4c55e004b0949ffb1f4)) - Tyr Chen
+- **(runner)** attribute root Cargo workspace changes to the projects they reach (#8) - ([5360b4f](https://github.com/commit/5360b4f9ea21750c43618ca8ba7f3ab8e5a293da)) - Tyr Chen
+- **(scaffold)** join new crates to a root Cargo workspace (#9) - ([e2c5605](https://github.com/commit/e2c5605a9984aeb964cbae840b8e933ea654bc57)) - Tyr Chen
+- **(validate)** report dangling task prerequisites (0.8.0) (#14) - ([f3bfc6f](https://github.com/commit/f3bfc6f16e70d868439838dd31d291146673eab3)) - Tyr Chen
+- generate usable monorepo scaffolds - ([aac6505](https://github.com/commit/aac650585264f1cbb0359324697e3daa281a4a07)) - Tyr Chen
+- generate functional agent skills - ([b14a5da](https://github.com/commit/b14a5da83c5bdd3e12d2fb5430c0f8ddb20d1134)) - Tyr Chen
+- upgrade to 0.11.0 (CLAUDE removal, deps, perf, cache & CLI) (#17) - ([3ae2243](https://github.com/commit/3ae22432410916f81308039385b5529168d2e66b)) - Tyr Chen
+- v0.12.0 verification & guard rails (#18) - ([aa10e41](https://github.com/commit/aa10e410148754baeeb3228ee482471470b746f5)) - Tyr Chen
+- v0.13.0 reliability, performance & DX upgrades (#19) - ([97c95e1](https://github.com/commit/97c95e11fee5f19096719a1228244cf3e5f87f3d)) - Tyr Chen
 
 ### Miscellaneous Chores
 
-- fix repoctl inspect size issue - ([566231d](https://github.com/commit/566231d55b88358a6003fecb1f5bc070b35c6457)) - Tyr Chen
-- update deps - ([680d493](https://github.com/commit/680d4931cab2abc32c8fcf98723939b39afb7eea)) - Tyr Chen
-- bump version to 0.7.1 (#7) - ([5b85a1e](https://github.com/commit/5b85a1e2e91c4d6737884cee2983b11cca87d55d)) - Tyr Chen
+- int the project - ([34d26c2](https://github.com/commit/34d26c24ea4dd454b60c32467756d6f8a6c6e156)) - Tyr Chen
+- add design/impl/verification specs - ([0f131e0](https://github.com/commit/0f131e064a47bf4728462e8696cff851a7cb42dd)) - Tyr Chen
+- support gitignore - ([2313f0b](https://github.com/commit/2313f0b898719ebcec77f39978ee90457639080d)) - Tyr Chen
+- make it ready for publish - ([82855ca](https://github.com/commit/82855ca4c87c6d3d27b3c8bccd9e25753f6d9f6d)) - Tyr Chen
+- update docs - ([45ba105](https://github.com/commit/45ba105e24005eed98b099e4c4d586b028650883)) - Tyr Chen
+- fix repoctl inspect size issue - ([98db0e9](https://github.com/commit/98db0e9e6807660da7fdcef039bf7fa3f855e4e1)) - Tyr Chen
+- update deps - ([9f080af](https://github.com/commit/9f080affb26da7fbee1eec30b1ccc5e4e798fc42)) - Tyr Chen
+- bump version to 0.7.1 (#7) - ([75104c9](https://github.com/commit/75104c92614ca92da79bd8d0b446474aa44be43b)) - Tyr Chen
+- adopt MITNC-1.0 license and clean agent config - ([d002545](https://github.com/commit/d00254503d8d75e1a500a10c14c9c9b6a734917b)) - Tyr Chen
 
 ### Other
 
+- Implement repoctl phase 0-3 baseline - ([426e8f9](https://github.com/commit/426e8f92e193d63e0b8eb8c6b86d137395efbefb)) - Tyr Chen
+- Implement repoctl phase 4-6 workflows - ([00fbf7b](https://github.com/commit/00fbf7b1bb5993b3814f9cbb994d3d3efcb3054e)) - Tyr Chen
+- Complete repoctl v0.2 command surface - ([a030696](https://github.com/commit/a030696446c02419cae0e03cd34e4b890f1e1abc)) - Tyr Chen
+- Add interactive new project wizard - ([52a6869](https://github.com/commit/52a6869e47f0741f2802259062412cb344aafbea)) - Tyr Chen
+- install rustfmt and clippy components - ([5ffb72d](https://github.com/commit/5ffb72d8739e74611100d55531a2a51c36b9dadb)) - Tyr Chen
+- install components for pinned toolchain - ([f7bb7cd](https://github.com/commit/f7bb7cda0d72000ce9c2ab6f61bf1bfaf1aea6e7)) - Tyr Chen
+- add rust components after toolchain install - ([ce74eb5](https://github.com/commit/ce74eb5cd9af96c0553d074686212c1c0c826631)) - Tyr Chen
+- Implement repoctl v0.3 adoption workflow - ([9a20b8d](https://github.com/commit/9a20b8dd11b2e106691070fad1e5f1ba08902cc1)) - Tian Chen
+- Add operations session planning - ([994f085](https://github.com/commit/994f08546ca58b685e884d0a45bf615b318252ca)) - Tyr Chen
+- Bump version to 0.4.0 - ([08d5e8c](https://github.com/commit/08d5e8c8da183321da85c4b13c9ac5ffef3b1fdf)) - Tyr Chen
+- Merge pull request #1 from tyrchen/feat/v0.4-ops-session-review
+
+[codex] Add operations session planning - ([def56df](https://github.com/commit/def56dfde9fa129b012303e20671590193a250da)) - Tyr Chen
+- [codex] Implement repoctl v0.5 code size inspection (#2)
+
+## Summary
+
+- Adds repoctl v0.5 code-size inspection specs and dependency research.
+- Adds `repoctl-inspect` with syntax-aware Rust, TypeScript/TSX, and
+Python scanning for oversized files, functions, and nested blocks.
+- Adds repo manifest `inspection.code_size` configuration, CLI `repoctl
+inspect size`, JSON/human reports, PR summary integration, and generated
+CI workflow inspection step.
+- Bumps workspace and internal crate versions to 0.5.0.
+
+## Validation
+
+- `cargo +nightly fmt --check`
+- `cargo build`
+- `cargo test`
+- `cargo clippy -- -D warnings -W clippy::pedantic`
+- `cargo audit`
+- `cargo deny check` (passes; existing unmatched-license allowance
+warnings only)
+- `cargo install --path apps/repoctl-cli --locked --force` and `repoctl
+--version` -> 0.5.0
+- `repoctl inspect size --repo ~/projects/cellis/tesseract --scope all
+--format human` -> 16 findings across 12 files
+- `repoctl inspect size --repo ~/projects/cellis/universe --scope all
+--format human` -> 24 findings across 17 files, plus 2 syntax
+diagnostics in TSX files
+
+## Notes
+
+- A code-review subagent reviewed the implementation; valid findings
+were fixed before this PR was created. - ([3d8ed07](https://github.com/commit/3d8ed07482e4a0eee61ac2aae36cfcb215fde63a)) - Tyr Chen
+- Release repoctl 0.5.1 - ([c3dc5f0](https://github.com/commit/c3dc5f0fb255e817249061b618c2cf5e671d020c)) - Tyr Chen
 - [codex] Add repoctl doctor agent handoff (#3)
 
 ## What changed
@@ -86,7 +156,7 @@ Manual tesseract checks against
 
 Expected tesseract diagnostics remain visible: `apps.todomvc` depends on
 framework internals, generated skills are out of sync, generated
-artifact directories exist, and the repo has no declared proto packages. - ([ec2fe23](https://github.com/commit/ec2fe23f601c2e19ec0f97b4ce861d3532215505)) - Tyr Chen
+artifact directories exist, and the repo has no declared proto packages. - ([7427a6b](https://github.com/commit/7427a6be062b2d0a9533e05bb7471849bf575df1)) - Tyr Chen
 - [codex] Parallelize repoctl doctor sections (#4)
 
 ## What changed
@@ -127,8 +197,8 @@ Skipped repoctl hand-off gates:
 - `repoctl doctor --agent` could not run in this checkout because no
 `repo.yaml` is present at the repository root.
 - `repoctl inspect size --scope changed --base origin/master --head HEAD
---fail-on warning` failed for the same missing `repo.yaml` reason. - ([78ebb6b](https://github.com/commit/78ebb6b534fabdfa7b985af2d79203fccb24bb2d)) - Tyr Chen
-- Fix ordered release publishing - ([b6a63bf](https://github.com/commit/b6a63bfc7150a2dd822898b3c266f225cb170a2d)) - Tyr Chen
+--fail-on warning` failed for the same missing `repo.yaml` reason. - ([8830b72](https://github.com/commit/8830b7201f221847917bfe10513cf3b5dca01c8a)) - Tyr Chen
+- Fix ordered release publishing - ([d4592e8](https://github.com/commit/d4592e820ed6939decc41532919ded196c99c7c2)) - Tyr Chen
 - Build reliable multilingual governance with Nx-style tasks and Buf checks (#5)
 
 repoctl previously planned checks without reliably enforcing
@@ -203,93 +273,11 @@ a documentation-only change; its other 13 changed Rust files were clean.
 All-source inspection retains 13 existing size warnings (master has 14);
 no thresholds were relaxed. See
 `specs/repoctl-reliable-governance-verification-plan.md` for acceptance
-evidence and skipped unrelated gates. - ([880c73c](https://github.com/commit/880c73ce4cbc8cd172acdedf3ad2fa3c66581ba4)) - Tyr Chen
-
----
-## [0.5.1](https://github.com/compare/v0.4.0..v0.5.1) - 2026-06-07
-
-### Miscellaneous Chores
-
-- update docs - ([2b69bcb](https://github.com/commit/2b69bcbed342b3d12cdb15bf8a9db7f375e14b50)) - Tyr Chen
-
-### Other
-
-- [codex] Implement repoctl v0.5 code size inspection (#2)
-
-## Summary
-
-- Adds repoctl v0.5 code-size inspection specs and dependency research.
-- Adds `repoctl-inspect` with syntax-aware Rust, TypeScript/TSX, and
-Python scanning for oversized files, functions, and nested blocks.
-- Adds repo manifest `inspection.code_size` configuration, CLI `repoctl
-inspect size`, JSON/human reports, PR summary integration, and generated
-CI workflow inspection step.
-- Bumps workspace and internal crate versions to 0.5.0.
-
-## Validation
-
-- `cargo +nightly fmt --check`
-- `cargo build`
-- `cargo test`
-- `cargo clippy -- -D warnings -W clippy::pedantic`
-- `cargo audit`
-- `cargo deny check` (passes; existing unmatched-license allowance
-warnings only)
-- `cargo install --path apps/repoctl-cli --locked --force` and `repoctl
---version` -> 0.5.0
-- `repoctl inspect size --repo ~/projects/cellis/tesseract --scope all
---format human` -> 16 findings across 12 files
-- `repoctl inspect size --repo ~/projects/cellis/universe --scope all
---format human` -> 24 findings across 17 files, plus 2 syntax
-diagnostics in TSX files
-
-## Notes
-
-- A code-review subagent reviewed the implementation; valid findings
-were fixed before this PR was created. - ([a54f37e](https://github.com/commit/a54f37ebca8965f234d2080e667c7114ac7da784)) - Tyr Chen
-- Release repoctl 0.5.1 - ([efa8bbf](https://github.com/commit/efa8bbf2e306f0ebde274326341be872dfbb2795)) - Tyr Chen
-
----
-## [0.4.0] - 2026-06-07
-
-### Bug Fixes
-
-- fix init target directory - ([df3c4fd](https://github.com/commit/df3c4fd47d8e633babef6bcbe43eb2a44aa22fbd)) - Tyr Chen
-
-### Documentation
-
-- expand README and guides - ([0220f64](https://github.com/commit/0220f643af986856b69992d90a2584be74f3f8c7)) - Tyr Chen
-
-### Features
-
-- generate usable monorepo scaffolds - ([a420d82](https://github.com/commit/a420d82fba0779ac6ca1abae3bf91301ef1540a5)) - Tyr Chen
-- generate functional agent skills - ([6f43a00](https://github.com/commit/6f43a007d38a16127d09db041bcb2f0d0c9414fb)) - Tyr Chen
-
-### Miscellaneous Chores
-
-- int the project - ([0b08b72](https://github.com/commit/0b08b7262388bcfe5dd35d88a9d0ecc14ecdbe7d)) - Tyr Chen
-- add design/impl/verification specs - ([eaa8040](https://github.com/commit/eaa8040648d91babba146b727aee9ef3e1ca068f)) - Tyr Chen
-- support gitignore - ([d196664](https://github.com/commit/d19666482b29b4d58aa4fb0ffcaf036c7d199637)) - Tyr Chen
-- make it ready for publish - ([cb131a8](https://github.com/commit/cb131a82ff1cb790b4ded6f2beaf97575dcdacd4)) - Tyr Chen
-
-### Other
-
-- Implement repoctl phase 0-3 baseline - ([e125baf](https://github.com/commit/e125bafadfa58060d9de4772edc4052e5651a6f6)) - Tyr Chen
-- Implement repoctl phase 4-6 workflows - ([3485f4d](https://github.com/commit/3485f4dd484c4e48018aad044f2eebe75221f266)) - Tyr Chen
-- Complete repoctl v0.2 command surface - ([b1d5e07](https://github.com/commit/b1d5e07653fa6f937ea93aa3392a85133c52bd35)) - Tyr Chen
-- Add interactive new project wizard - ([bcc96d3](https://github.com/commit/bcc96d38d75168259a95d976db6bec15990ff6ea)) - Tyr Chen
-- install rustfmt and clippy components - ([49a88f5](https://github.com/commit/49a88f598b8e2987aeb1398ce50bf4e4f7426abf)) - Tyr Chen
-- install components for pinned toolchain - ([eee0983](https://github.com/commit/eee0983797c4a7b8c2d66f300901eed8c6f3a69c)) - Tyr Chen
-- add rust components after toolchain install - ([708cdca](https://github.com/commit/708cdcacd9dedff46100ebba1e42bdef8358eaae)) - Tyr Chen
-- Implement repoctl v0.3 adoption workflow - ([9b6fea5](https://github.com/commit/9b6fea5120cd07984bdfbb604de2ed83c309e2b1)) - Tian Chen
-- Add operations session planning - ([cef2c08](https://github.com/commit/cef2c0886236660ac4a40111d90c5cd80fe33473)) - Tyr Chen
-- Bump version to 0.4.0 - ([440c174](https://github.com/commit/440c1744cd2c7e8b0ec810e9140bc27070e1d8d2)) - Tyr Chen
-- Merge pull request #1 from tyrchen/feat/v0.4-ops-session-review
-
-[codex] Add operations session planning - ([267fae6](https://github.com/commit/267fae6d38ad4d2eb63b8872ec701d30ca8340a0)) - Tyr Chen
+evidence and skipped unrelated gates. - ([8a050eb](https://github.com/commit/8a050eb2baf4c29360d386e882005d3c94b05a96)) - Tyr Chen
+- Update CHANGELOG.md - ([a38c6a3](https://github.com/commit/a38c6a3962aaea577f085e7cd39ae6c672fdb22b)) - Tyr Chen
 
 ### Tests
 
-- allow sync fixture filesystem setup - ([99c50fe](https://github.com/commit/99c50fec769af7fd8dd277decbfe8000e526c3fe)) - Tyr Chen
+- allow sync fixture filesystem setup - ([7c35df1](https://github.com/commit/7c35df1937a15c656943f7ad489f9913ec37f327)) - Tyr Chen
 
 <!-- generated by git-cliff -->
