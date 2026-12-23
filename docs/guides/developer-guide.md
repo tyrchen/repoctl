@@ -62,7 +62,6 @@ Choose checks based on the files you touched:
 - Rust source, public Rust APIs, examples, tests, build scripts, feature flags, or Cargo manifests: run the full Rust gate set.
 - Dependency, lockfile, license policy, deny policy, or release packaging changes: also run `cargo audit` and `cargo deny check`.
 - Documentation-only changes: proofread the rendered Markdown shape, check touched links, and skip Rust builds unless the docs include generated code or doctested examples.
-- Agent instruction or skill changes: run `make check-agent-sync`.
 
 Start narrow when a behavior question is localized:
 

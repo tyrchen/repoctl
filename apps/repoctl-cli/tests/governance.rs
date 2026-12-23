@@ -826,3 +826,120 @@ fn test_should_export_deterministic_impact_diagrams_with_selected_tasks() -> Tes
     assert!(text.contains("apps.catalog:api:check"));
     Ok(())
 }
+
+#[test]
+fn test_should_report_and_prune_content_addressed_task_cache() -> TestResult {
+    let temp = fixture()?;
+    app(
+        temp.path(),
+        "tasks:\n  build:\n    - workspace: api\n      command: python3 build.py\n      \
+         cache:\n\x20       enabled: true\n        inputs: [apps/catalog/src/**]\n        \
+         outputs: [apps/catalog/out]\n",
+    )?;
+    write(temp.path(), "apps/catalog/src/input.txt", "hello")?;
+    write(
+        temp.path(),
+        "apps/catalog/build.py",
+        "import pathlib\np=pathlib.Path('out')\np.mkdir(exist_ok=True)\n(p/'artifact.bin').\
+         write_bytes(b'binary-payload-v2')\n",
+    )?;
+
+    let first = json(&cli(temp.path(), &["run", "build"])?)?;
+    assert_eq!(first["outputs"][0]["output"]["cached"], false);
+    assert!(first["outputs"][0]["output"]["durationMillis"].is_number());
+    let second = json(&cli(temp.path(), &["run", "build"])?)?;
+    assert_eq!(second["outputs"][0]["output"]["cached"], true);
+
+    let status = json(&cli(temp.path(), &["cache", "status"])?)?;
+    assert_eq!(status["taskEntries"], 1);
+    assert_eq!(status["blobCount"], 1);
+    assert_eq!(status["orphanBlobs"], 0);
+    assert!(status["blobBytes"].as_u64().unwrap_or(0) > 0);
+
+    let dry_run = json(&cli(
+        temp.path(),
+        &["cache", "prune", "--all", "--dry-run"],
+    )?)?;
+    assert_eq!(dry_run["dryRun"], true);
+    assert_eq!(dry_run["removedEntries"], 1);
+    assert_eq!(dry_run["removedBlobs"], 1);
+
+    let pruned = json(&cli(temp.path(), &["cache", "prune", "--all"])?)?;
+    assert_eq!(pruned["dryRun"], false);
+    assert_eq!(pruned["removedEntries"], 1);
+    assert_eq!(pruned["removedBlobs"], 1);
+    assert_eq!(pruned["remainingEntries"], 0);
+    assert_eq!(pruned["remainingBytes"], 0);
+
+    let after = json(&cli(temp.path(), &["run", "build"])?)?;
+    assert_eq!(after["outputs"][0]["output"]["cached"], false);
+    Ok(())
+}
+
+#[test]
+fn test_should_stop_scheduling_remaining_tasks_on_fail_fast() -> TestResult {
+    let temp = fixture()?;
+    app(
+        temp.path(),
+        "tasks:\n  check:\n    - workspace: api\n      command: python3 fail.py\n",
+    )?;
+    write(
+        temp.path(),
+        "apps/catalog/fail.py",
+        "import sys\nsys.exit(3)\n",
+    )?;
+    write(
+        temp.path(),
+        "apps/zzz/project.yaml",
+        "schema: company.project/v1\nname: apps.zzz\nkind: app\npath: apps/zzz\nworkspaces:\n  - \
+         name: api\n    language: python\n    root: .\n    manifest: pyproject.toml\ntasks:\n  \
+         check:\n    - workspace: api\n      command: python3 mark.py\n",
+    )?;
+    write(
+        temp.path(),
+        "apps/zzz/mark.py",
+        "import pathlib\npathlib.Path('ran').write_text('yes')\n",
+    )?;
+
+    let output = cli(
+        temp.path(),
+        &["run", "check", "--concurrency", "1", "--fail-fast"],
+    )?;
+    assert!(!output.status.success());
+    assert!(!temp.path().join("apps/zzz/ran").exists());
+    let data = json(&output)?;
+    let zzz = data["outputs"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["project"] == "apps.zzz"))
+        .ok_or("missing apps.zzz output")?;
+    assert_eq!(zzz["output"]["status"], 125);
+    assert!(
+        zzz["output"]["stderr"]
+            .as_str()
+            .is_some_and(|text| text.contains("fail-fast"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_should_generate_shell_completions_and_inspect_top() -> TestResult {
+    let completion = Command::new(env!("CARGO_BIN_EXE_repoctl"))
+        .args(["completions", "zsh"])
+        .output()?;
+    assert!(completion.status.success());
+    let script = String::from_utf8(completion.stdout)?;
+    assert!(script.contains("#compdef repoctl"));
+
+    let temp = fixture()?;
+    app(temp.path(), "")?;
+    write(
+        temp.path(),
+        "apps/catalog/main.py",
+        "def alpha():\n    x = 1\n    y = 2\n    return x + y\n",
+    )?;
+    let output = cli(temp.path(), &["inspect", "size", "--top", "2"])?;
+    assert!(output.status.success());
+    let data = json(&output)?;
+    assert_eq!(data["largest"].as_array().map(Vec::len), Some(2));
+    Ok(())
+}

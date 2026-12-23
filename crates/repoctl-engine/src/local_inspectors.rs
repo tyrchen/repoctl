@@ -7,10 +7,11 @@ mod cargo;
 mod packages;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::Read as _,
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 use packages::{PackageIndex, PackageManifest, inspect_packages, package_index};
@@ -73,12 +74,12 @@ impl LocalRustWorkspaceInspector {
         &self,
         input: &WorkspaceInspectionInput<'_>,
     ) -> Result<bool, RepoctlError> {
+        let mut cache = CargoManifestCache::default();
         let path = manifest_path(input)?;
-        let Some(text) = read_manifest(&path, input.root.absolute.as_std_path())? else {
+        let Some(doc) = cache.load(&path, input.root.absolute.as_std_path())? else {
             return Ok(false);
         };
-        let doc = parse_toml(&text, &path)?;
-        cargo::requires_protoc(input, &path, &doc)
+        cargo::requires_protoc(input, &path, &doc, &mut cache)
     }
 }
 
@@ -91,12 +92,37 @@ impl WorkspaceInspector for LocalRustWorkspaceInspector {
         &self,
         input: &WorkspaceInspectionInput<'_>,
     ) -> Result<Vec<DiscoveredEdge>, RepoctlError> {
+        let mut cache = CargoManifestCache::default();
         let path = manifest_path(input)?;
-        let Some(text) = read_manifest(&path, input.root.absolute.as_std_path())? else {
+        let Some(doc) = cache.load(&path, input.root.absolute.as_std_path())? else {
             return Ok(Vec::new());
         };
-        let doc = parse_toml(&text, &path)?;
-        cargo::inspect(input, &path, &doc)
+        cargo::inspect(input, &path, &doc, &mut cache)
+    }
+
+    fn inspect_all(&self, input: &GraphBuildInput) -> Result<Vec<DiscoveredEdge>, RepoctlError> {
+        let mut cache = CargoManifestCache::default();
+        let mut edges = Vec::new();
+        for project in &input.projects {
+            for workspace in project
+                .workspaces
+                .iter()
+                .filter(|workspace| workspace.language == WorkspaceLanguage::Rust)
+            {
+                let inspection_input = WorkspaceInspectionInput {
+                    root: &input.root,
+                    projects: &input.projects,
+                    project,
+                    workspace,
+                };
+                let path = manifest_path(&inspection_input)?;
+                let Some(doc) = cache.load(&path, input.root.absolute.as_std_path())? else {
+                    continue;
+                };
+                edges.extend(cargo::inspect(&inspection_input, &path, &doc, &mut cache)?);
+            }
+        }
+        Ok(edges)
     }
 }
 
@@ -420,48 +446,97 @@ fn cargo_tables(
     Ok(())
 }
 
-fn inherited_cargo_dependency(
-    path: &Path,
-    name: &str,
-    root: &Path,
-) -> Result<Option<(PathBuf, String)>, RepoctlError> {
-    if let Some(text) = read_manifest(path, root)? {
-        let doc = parse_toml(&text, path)?;
-        if let Some(workspace) =
-            toml_path(doc.as_item(), &["package", "workspace"]).and_then(Item::as_str)
+type WorkspaceDepPaths = (PathBuf, HashMap<String, String>);
+
+/// Command-scoped cache of parsed Cargo manifests and workspace dependency tables.
+#[derive(Debug, Default)]
+pub(super) struct CargoManifestCache {
+    manifests: HashMap<PathBuf, Option<Arc<DocumentMut>>>,
+    workspace_deps: HashMap<PathBuf, Option<WorkspaceDepPaths>>,
+}
+
+impl CargoManifestCache {
+    pub(super) fn load(
+        &mut self,
+        path: &Path,
+        root: &Path,
+    ) -> Result<Option<Arc<DocumentMut>>, RepoctlError> {
+        if let Some(cached) = self.manifests.get(path) {
+            return Ok(cached.clone());
+        }
+        let parsed = match read_manifest(path, root)? {
+            Some(text) => Some(Arc::new(parse_toml(&text, path)?)),
+            None => None,
+        };
+        self.manifests.insert(path.to_path_buf(), parsed.clone());
+        Ok(parsed)
+    }
+
+    pub(super) fn inherited_cargo_dependency(
+        &mut self,
+        path: &Path,
+        name: &str,
+        root: &Path,
+    ) -> Result<Option<(PathBuf, String)>, RepoctlError> {
+        if !self.workspace_deps.contains_key(path) {
+            let resolved = self.resolve_workspace_deps(path, root)?;
+            self.workspace_deps.insert(path.to_path_buf(), resolved);
+        }
+        Ok(self
+            .workspace_deps
+            .get(path)
+            .and_then(Option::as_ref)
+            .and_then(|(manifest, deps)| {
+                deps.get(name)
+                    .map(|local| (manifest.clone(), local.clone()))
+            }))
+    }
+
+    fn resolve_workspace_deps(
+        &mut self,
+        path: &Path,
+        root: &Path,
+    ) -> Result<Option<WorkspaceDepPaths>, RepoctlError> {
+        if let Some(doc) = self.load(path, root)?
+            && let Some(workspace) =
+                toml_path(doc.as_item(), &["package", "workspace"]).and_then(Item::as_str)
         {
             let parent = path
                 .parent()
                 .ok_or_else(|| manifest_error(path, "manifest has no parent"))?;
             let manifest = parent.join(workspace).join("Cargo.toml");
-            let text = read_manifest(&manifest, root)?.ok_or_else(|| {
+            let doc = self.load(&manifest, root)?.ok_or_else(|| {
                 manifest_error(path, "explicit Cargo workspace manifest is missing")
             })?;
-            let doc = parse_toml(&text, &manifest)?;
-            return Ok(
-                toml_path(doc.as_item(), &["workspace", "dependencies", name, "path"])
-                    .and_then(Item::as_str)
-                    .map(|local| (manifest, local.to_string())),
-            );
+            return Ok(Some((manifest, extract_workspace_dep_paths(&doc))));
         }
+        for ancestor in path
+            .parent()
+            .into_iter()
+            .flat_map(Path::ancestors)
+            .filter(|p| p.starts_with(root))
+        {
+            let manifest = ancestor.join("Cargo.toml");
+            if let Some(doc) = self.load(&manifest, root)?
+                && doc.get("workspace").is_some()
+            {
+                return Ok(Some((manifest, extract_workspace_dep_paths(&doc))));
+            }
+        }
+        Ok(None)
     }
-    for ancestor in path
-        .parent()
-        .into_iter()
-        .flat_map(Path::ancestors)
-        .filter(|p| p.starts_with(root))
+}
+
+fn extract_workspace_dep_paths(doc: &DocumentMut) -> HashMap<String, String> {
+    let mut deps = HashMap::new();
+    if let Some(table) =
+        toml_path(doc.as_item(), &["workspace", "dependencies"]).and_then(Item::as_table_like)
     {
-        let manifest = ancestor.join("Cargo.toml");
-        if let Some(text) = read_manifest(&manifest, root)? {
-            let doc = parse_toml(&text, &manifest)?;
-            if doc.get("workspace").is_some() {
-                return Ok(
-                    toml_path(doc.as_item(), &["workspace", "dependencies", name, "path"])
-                        .and_then(Item::as_str)
-                        .map(|local| (manifest, local.to_string())),
-                );
+        for (name, item) in table.iter() {
+            if let Some(local) = item.get("path").and_then(Item::as_str) {
+                deps.insert(name.to_string(), local.to_string());
             }
         }
     }
-    Ok(None)
+    deps
 }

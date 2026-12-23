@@ -16,9 +16,6 @@ test-buf:
 	@test -n "$(REPOCTL_TEST_BUF)" || { echo "Set REPOCTL_TEST_BUF to an installed Buf executable"; exit 1; }
 	@cargo test -p repoctl-cli --test governance test_should_detect_a_real_buf_breaking_change -- --ignored
 
-check-agent-sync:
-	@test -f AGENTS.md || { echo "Missing AGENTS.md"; exit 1; }
-
 release:
 	@cargo release tag --execute
 	@git cliff -o CHANGELOG.md
@@ -41,4 +38,4 @@ publish:
 update-submodule:
 	@git submodule update --init --recursive --remote
 
-.PHONY: build install test test-governance test-buf check-agent-sync release publish-dry-run publish update-submodule
+.PHONY: build install test test-governance test-buf release publish-dry-run publish update-submodule

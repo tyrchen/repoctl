@@ -574,12 +574,12 @@ pub enum IacProvider {
     OpenTofu,
 }
 
-/// Where a repository's agent instruction files (`AGENTS.md`, `CLAUDE.md`) come from.
+/// Where a repository's agent instruction files (`AGENTS.md`) come from.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AgentInstructions {
-    /// Committed files: `repoctl new` writes each project's `AGENTS.md` and `CLAUDE.md` block,
-    /// and a change to the root files reaches every project.
+    /// Committed files: `repoctl new` writes each project's `AGENTS.md` block,
+    /// and a change to the root `AGENTS.md` reaches every project.
     #[default]
     Files,
     /// Clade renders the files locally from the committed manifest
@@ -595,7 +595,7 @@ impl AgentInstructions {
     /// Whether a change to this repository-relative path reaches every project.
     pub fn is_repo_wide_input(self, path: &str) -> bool {
         match self {
-            Self::Files => matches!(path, "AGENTS.md" | "CLAUDE.md"),
+            Self::Files => path == "AGENTS.md",
             Self::Clade => path == Self::CLADE_MANIFEST,
         }
     }
@@ -610,8 +610,7 @@ impl AgentInstructions {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AgentSkills {
-    /// Committed once per harness: Codex wording under `ai.agent_skills_root` and Claude wording
-    /// under `ai.claude_skills_root`.
+    /// Committed under `ai.agent_skills_root`.
     #[default]
     Files,
     /// Clade materializes the skills into each harness's root, so the repository commits one
@@ -626,8 +625,6 @@ pub enum AgentSkills {
 pub enum SkillAudience {
     /// Codex reads the root (`.agents/skills`).
     Codex,
-    /// Claude reads the root (`.claude/skills`).
-    Claude,
     /// Any harness: the skills name none.
     Any,
 }
@@ -643,25 +640,18 @@ pub struct SkillRoot {
 }
 
 impl SkillRoot {
-    /// The roots `skills` writes: the two harness roots under [`AgentSkills::Files`], the one
+    /// The roots `skills` writes: `ai.agent_skills_root` under [`AgentSkills::Files`], or the one
     /// neutral root under [`AgentSkills::Clade`] (none when it is missing).
     pub fn of(
         skills: AgentSkills,
         agent_root: &RepoRelativePath,
-        claude_root: &RepoRelativePath,
         skills_root: Option<&RepoRelativePath>,
     ) -> Vec<Self> {
         match skills {
-            AgentSkills::Files => vec![
-                Self {
-                    path: agent_root.clone(),
-                    audience: SkillAudience::Codex,
-                },
-                Self {
-                    path: claude_root.clone(),
-                    audience: SkillAudience::Claude,
-                },
-            ],
+            AgentSkills::Files => vec![Self {
+                path: agent_root.clone(),
+                audience: SkillAudience::Codex,
+            }],
             AgentSkills::Clade => skills_root
                 .map(|path| Self {
                     path: path.clone(),
@@ -778,6 +768,9 @@ pub struct CodeSizeInspectionRequest {
     pub rules: Vec<CodeSizeRuleKind>,
     /// Process exit behavior.
     pub fail_on: InspectionFailOn,
+    /// Optional count of largest files/functions to return in the report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<NonZeroU32>,
 }
 
 /// Code-size inspection report.
@@ -798,10 +791,39 @@ pub struct CodeSizeInspectionReport {
     pub config: CodeSizeResolvedConfigSummary,
     /// Oversize findings.
     pub findings: Vec<CodeSizeFinding>,
+    /// Largest measured files and functions when `--top` is requested.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub largest: Vec<CodeSizeRankEntry>,
     /// Operational diagnostics.
     pub diagnostics: Vec<Diagnostic>,
     /// Bounded skipped-file reason counts.
     pub skipped: Vec<CodeSizeSkippedReason>,
+}
+
+/// One ranked entry produced by `inspect size --top`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeSizeRankEntry {
+    /// Measured rule kind (file or function).
+    pub rule: CodeSizeRuleKind,
+    /// Repo-relative source path.
+    pub path: RepoRelativePath,
+    /// Owning project when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectName>,
+    /// Detected language.
+    pub language: CodeLanguage,
+    /// Symbol name when applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    /// Inclusive 1-based start line.
+    pub start_line: NonZeroU32,
+    /// Inclusive 1-based end line.
+    pub end_line: NonZeroU32,
+    /// Measured line count.
+    pub measured_lines: NonZeroU32,
+    /// Configured line limit for this path and rule.
+    pub limit: NonZeroU32,
 }
 
 /// Summary of one code-size inspection run.
@@ -1103,8 +1125,6 @@ pub struct RepoManifest {
     pub core_infra_root: RepoRelativePath,
     /// Agent skills root.
     pub agent_skills_root: RepoRelativePath,
-    /// Claude skills root.
-    pub claude_skills_root: RepoRelativePath,
     /// Context output root.
     pub context_output: RepoRelativePath,
     /// Where the agent instruction files come from.
@@ -1131,7 +1151,6 @@ impl RepoManifest {
         SkillRoot::of(
             self.agent_skills,
             &self.agent_skills_root,
-            &self.claude_skills_root,
             self.skills_root.as_ref(),
         )
     }
@@ -2162,6 +2181,9 @@ pub struct TaskRunRequest {
     pub concurrency: Option<NonZeroU32>,
     /// Plan tasks without executing them.
     pub dry_run: bool,
+    /// Stop scheduling new tasks after the first task failure.
+    #[serde(default)]
+    pub fail_fast: bool,
 }
 
 /// Task run plan.
@@ -2254,6 +2276,9 @@ pub struct ProcessOutput {
     /// Whether this successful output was restored from the local cache.
     #[serde(default)]
     pub cached: bool,
+    /// Wall-clock duration of this command in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_millis: Option<u64>,
     /// Exit status code.
     pub status: i32,
     /// Captured stdout.
@@ -2987,6 +3012,74 @@ pub struct DoctorRequest {
     pub tasks: Vec<TaskName>,
     /// Whether to keep only agent-actionable output.
     pub agent: bool,
+    /// Optional allowlist of doctor section names to run.
+    #[serde(default)]
+    pub only: Vec<String>,
+    /// Optional blocklist of doctor section names to skip.
+    #[serde(default)]
+    pub skip: Vec<String>,
+}
+
+/// Request to inspect local task cache status.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheStatusRequest {
+    /// Optional starting path or explicit repo root.
+    pub repo: Option<PathBuf>,
+}
+
+/// Summary of the local task cache.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheStatusReport {
+    /// Repo-relative cache root directory.
+    pub cache_dir: String,
+    /// Number of stored task metadata entries.
+    pub task_entries: u64,
+    /// Number of content-addressed artifact blobs.
+    pub blob_count: u64,
+    /// Total bytes consumed by metadata and blobs.
+    pub total_bytes: u64,
+    /// Bytes consumed by task metadata files.
+    pub metadata_bytes: u64,
+    /// Bytes consumed by artifact blobs.
+    pub blob_bytes: u64,
+    /// Blobs no longer referenced by any task metadata entry.
+    pub orphan_blobs: u64,
+}
+
+/// Request to prune the local task cache.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachePruneRequest {
+    /// Optional starting path or explicit repo root.
+    pub repo: Option<PathBuf>,
+    /// Optional maximum total cache size in bytes to retain.
+    pub max_bytes: Option<u64>,
+    /// Optional maximum age in days for task entries.
+    pub max_age_days: Option<u64>,
+    /// Remove all cached task entries and blobs.
+    pub all: bool,
+    /// Report what would be removed without deleting files.
+    pub dry_run: bool,
+}
+
+/// Result of pruning the local task cache.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachePruneReport {
+    /// Task metadata entries removed (or planned for removal under `dry_run`).
+    pub removed_entries: u64,
+    /// Artifact blobs removed (or planned for removal under `dry_run`).
+    pub removed_blobs: u64,
+    /// Total bytes reclaimed (or planned to be reclaimed under `dry_run`).
+    pub reclaimed_bytes: u64,
+    /// Remaining task metadata entries after prune.
+    pub remaining_entries: u64,
+    /// Remaining total bytes after prune.
+    pub remaining_bytes: u64,
+    /// Whether this was a dry run.
+    pub dry_run: bool,
 }
 
 /// Overall doctor status.

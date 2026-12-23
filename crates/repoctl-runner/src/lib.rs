@@ -17,6 +17,7 @@ mod git;
 mod planning;
 mod process;
 mod tasks;
+mod workspace_attribution;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -26,16 +27,17 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use affected::{CargoAttribution, compute_affected};
+use affected::{WorkspaceAttribution, compute_affected};
 pub use cargo_workspace::FileVersions;
-pub use git::LocalGitProvider;
+pub use git::{CachingGitProvider, LocalGitProvider};
 use globset::Glob;
 use planning::plan_task_commands;
 pub use process::LocalProcessRunner;
 use repoctl_core::{
-    AffectedReport, AffectedRequest, AiContext, AiContextRequest, CdnCheck, CiFallback,
-    CiMatrixReport, CiMatrixRequest, CodegenCheckReport, CodegenCheckRequest, Diagnostic,
-    DnsOperation, IacFacadeReport, IacFacadeRequest, IacOperation, IacProvider, ManualStateRecord,
+    AffectedReport, AffectedRequest, AiContext, AiContextRequest, CachePruneReport,
+    CachePruneRequest, CacheStatusReport, CacheStatusRequest, CdnCheck, CiFallback, CiMatrixReport,
+    CiMatrixRequest, CodegenCheckReport, CodegenCheckRequest, Diagnostic, DnsOperation,
+    IacFacadeReport, IacFacadeRequest, IacOperation, IacProvider, ManualStateRecord,
     OpsJournalAction, OpsJournalReport, OpsJournalRequest, OpsPlan, OpsPlanRequest,
     OpsReconcileReport, OpsReconcileRequest, OpsVerifyReport, OpsVerifyRequest, PrSummary,
     PrSummaryRequest, ProbeSpec, ProcessCommand, ProcessRunner, ProjectManifest, ProjectName,
@@ -317,6 +319,34 @@ impl RunnerService {
         })
     }
 
+    /// Inspects local task cache statistics.
+    pub fn cache_status(
+        &self,
+        request: &CacheStatusRequest,
+    ) -> Result<CacheStatusReport, RepoctlError> {
+        let snapshot = self
+            .engine
+            .discovery()
+            .discover(&repoctl_core::DiscoverRequest {
+                repo: request.repo.clone(),
+            })?;
+        cache::status(snapshot.root.absolute.as_std_path())
+    }
+
+    /// Prunes local task cache entries and unreferenced blobs.
+    pub fn cache_prune(
+        &self,
+        request: &CachePruneRequest,
+    ) -> Result<CachePruneReport, RepoctlError> {
+        let snapshot = self
+            .engine
+            .discovery()
+            .discover(&repoctl_core::DiscoverRequest {
+                repo: request.repo.clone(),
+            })?;
+        cache::prune(snapshot.root.absolute.as_std_path(), request)
+    }
+
     /// Runs selected tasks.
     pub fn run_tasks(&self, request: &TaskRunRequest) -> Result<TaskRunReport, RepoctlError> {
         let snapshot = Arc::new(self.engine.discovery().discover(
@@ -351,6 +381,7 @@ impl RunnerService {
             plan.concurrency.get(),
             &snapshot,
             request.no_cache,
+            request.fail_fast,
         )? {
             if let Some(warning) = &output.cache_warning {
                 diagnostics.push(
@@ -454,6 +485,7 @@ impl RunnerService {
             head: request.head.clone(),
             concurrency: None,
             dry_run: true,
+            fail_fast: false,
         };
         let plan = self.plan_tasks(&task_request)?;
         let snapshot = self
@@ -487,6 +519,7 @@ impl RunnerService {
             head: None,
             concurrency: None,
             dry_run: true,
+            fail_fast: false,
         };
         let plan = self.plan_tasks(&task_request)?;
         let snapshot = self
@@ -800,6 +833,7 @@ impl RunnerService {
             head: request.head.clone(),
             concurrency: None,
             dry_run: true,
+            fail_fast: false,
         };
         let task_plan = self.run_tasks(&task_request)?;
         let iac = ops_iac_operations(&snapshot, &affected, &changed_files, &environments)?;
@@ -1083,8 +1117,9 @@ impl RunnerService {
         }
     }
 
-    /// Attributes changed root `Cargo.toml`/`Cargo.lock` files to the projects they reach. Explicit
-    /// change lists carry no file contents, so they stay repo-wide.
+    /// Attributes changed repository-root workspace manifests and lockfiles (`Cargo.toml`,
+    /// `Cargo.lock`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `uv.lock`, `pyproject.toml`) to the
+    /// projects they reach. Explicit change lists carry no file contents, so they stay repo-wide.
     fn cargo_attribution(
         &self,
         snapshot: &RepoSnapshot,
@@ -1092,16 +1127,53 @@ impl RunnerService {
         head: Option<&str>,
         explicit: &[RepoRelativePath],
         changed_files: &[RepoRelativePath],
-    ) -> Result<CargoAttribution, RepoctlError> {
-        let mut attribution = CargoAttribution::new();
+    ) -> Result<WorkspaceAttribution, RepoctlError> {
+        let mut attribution = WorkspaceAttribution::new();
         if !explicit.is_empty() {
             return Ok(attribution);
         }
         let root = snapshot.root.absolute.as_std_path();
+        let cargo_files = changed_files
+            .iter()
+            .filter(|file| {
+                matches!(
+                    file.as_str(),
+                    cargo_workspace::ROOT_MANIFEST | cargo_workspace::ROOT_LOCK
+                )
+            })
+            .collect::<Vec<_>>();
+        if !cargo_files.is_empty()
+            && let Some(members) = cargo_workspace::Members::read(root)
+        {
+            for file in cargo_files {
+                let versions = match (base, head) {
+                    (Some(base), Some(head)) => {
+                        self.git.file_versions(Some(root), base, head, file)?
+                    }
+                    _ => Some(git::local_file_versions(root, file)?),
+                };
+                if let Some(projects) = versions.and_then(|versions| {
+                    cargo_workspace::affected_projects_with_members(
+                        &members,
+                        &snapshot.projects,
+                        file.as_str(),
+                        &versions,
+                    )
+                }) {
+                    attribution.insert(
+                        file.clone(),
+                        (
+                            projects,
+                            "root Cargo workspace change reaches project crates",
+                        ),
+                    );
+                }
+            }
+        }
         for file in changed_files.iter().filter(|file| {
             matches!(
                 file.as_str(),
-                cargo_workspace::ROOT_MANIFEST | cargo_workspace::ROOT_LOCK
+                workspace_attribution::PNPM_LOCK | workspace_attribution::PNPM_WORKSPACE
             )
         }) {
             let versions = match (base, head) {
@@ -1109,14 +1181,45 @@ impl RunnerService {
                 _ => Some(git::local_file_versions(root, file)?),
             };
             if let Some(projects) = versions.and_then(|versions| {
-                cargo_workspace::affected_projects(
-                    root,
+                workspace_attribution::pnpm_affected_projects(
                     &snapshot.projects,
                     file.as_str(),
                     &versions,
                 )
             }) {
-                attribution.insert(file.clone(), projects);
+                attribution.insert(
+                    file.clone(),
+                    (
+                        projects,
+                        "root pnpm workspace change reaches project packages",
+                    ),
+                );
+            }
+        }
+        for file in changed_files.iter().filter(|file| {
+            matches!(
+                file.as_str(),
+                workspace_attribution::UV_LOCK | workspace_attribution::ROOT_PYPROJECT
+            )
+        }) {
+            let versions = match (base, head) {
+                (Some(base), Some(head)) => self.git.file_versions(Some(root), base, head, file)?,
+                _ => Some(git::local_file_versions(root, file)?),
+            };
+            if let Some(projects) = versions.and_then(|versions| {
+                workspace_attribution::uv_affected_projects(
+                    &snapshot.projects,
+                    file.as_str(),
+                    &versions,
+                )
+            }) {
+                attribution.insert(
+                    file.clone(),
+                    (
+                        projects,
+                        "root uv workspace change reaches project packages",
+                    ),
+                );
             }
         }
         Ok(attribution)
@@ -2431,7 +2534,7 @@ mod tests {
         let report = compute_affected(
             &snapshot,
             &[RepoRelativePath::new("apps/catalog/src/lib.rs").expect("path")],
-            &CargoAttribution::new(),
+            &WorkspaceAttribution::new(),
             &[TaskName::new("check").expect("task")],
         );
         assert_eq!(report.directly_affected[0].as_str(), "apps.catalog");
@@ -2527,7 +2630,7 @@ mod tests {
             let report = compute_affected(
                 &snapshot,
                 &[RepoRelativePath::new("apps/catalog/source").expect("path")],
-                &CargoAttribution::new(),
+                &WorkspaceAttribution::new(),
                 &[],
             );
             assert_eq!(
@@ -2555,19 +2658,18 @@ mod tests {
             compute_affected(
                 snapshot,
                 &[RepoRelativePath::new(path).expect("path")],
-                &CargoAttribution::new(),
+                &WorkspaceAttribution::new(),
                 &[],
             )
             .directly_affected
             .len()
         };
-        assert_eq!(affected(&snapshot, "CLAUDE.md"), 2);
         assert_eq!(affected(&snapshot, "AGENTS.md"), 2);
+        assert_eq!(affected(&snapshot, "CLAUDE.md"), 0);
         assert_eq!(affected(&snapshot, ".agents/instructions.yaml"), 0);
 
         snapshot.repo_manifest.agent_instructions = repoctl_core::AgentInstructions::Clade;
         assert_eq!(affected(&snapshot, ".agents/instructions.yaml"), 2);
-        assert_eq!(affected(&snapshot, "CLAUDE.md"), 0);
         assert_eq!(affected(&snapshot, "AGENTS.md"), 0);
     }
 
@@ -2582,21 +2684,19 @@ mod tests {
             compute_affected(
                 snapshot,
                 &[RepoRelativePath::new(path).expect("path")],
-                &CargoAttribution::new(),
+                &WorkspaceAttribution::new(),
                 &[],
             )
             .directly_affected
             .len()
         };
         assert_eq!(affected(&snapshot, ".agents/skills/repoctl/SKILL.md"), 2);
-        assert_eq!(affected(&snapshot, ".claude/skills/repoctl/SKILL.md"), 2);
         assert_eq!(affected(&snapshot, "skills/repoctl/SKILL.md"), 0);
 
         snapshot.repo_manifest.agent_skills = repoctl_core::AgentSkills::Clade;
         snapshot.repo_manifest.skills_root = Some(RepoRelativePath::new("skills").expect("path"));
         assert_eq!(affected(&snapshot, "skills/repoctl/SKILL.md"), 2);
         assert_eq!(affected(&snapshot, ".agents/skills/repoctl/SKILL.md"), 0);
-        assert_eq!(affected(&snapshot, ".claude/skills/repoctl/SKILL.md"), 0);
     }
 
     #[test]
@@ -2610,7 +2710,7 @@ mod tests {
             let report = compute_affected(
                 &snapshot,
                 &[RepoRelativePath::new(path).expect("path")],
-                &CargoAttribution::new(),
+                &WorkspaceAttribution::new(),
                 &[],
             );
             assert_eq!(report.directly_affected.len(), 2);
@@ -2620,7 +2720,7 @@ mod tests {
         let report = compute_affected(
             &snapshot,
             &[RepoRelativePath::new("tools/builder/local.mk").expect("path")],
-            &CargoAttribution::new(),
+            &WorkspaceAttribution::new(),
             &[],
         );
         assert_eq!(
@@ -2630,7 +2730,7 @@ mod tests {
         let unknown = compute_affected(
             &snapshot,
             &[RepoRelativePath::new("tools/unowned.rs").expect("path")],
-            &CargoAttribution::new(),
+            &WorkspaceAttribution::new(),
             &[],
         );
         assert_eq!(
@@ -2704,7 +2804,6 @@ mod tests {
             protos_root: RepoRelativePath::new("protos").expect("path"),
             core_infra_root: RepoRelativePath::new("core-infra").expect("path"),
             agent_skills_root: RepoRelativePath::new(".agents/skills").expect("path"),
-            claude_skills_root: RepoRelativePath::new(".claude/skills").expect("path"),
             context_output: RepoRelativePath::new("target/repoctl/context").expect("path"),
             agent_instructions: repoctl_core::AgentInstructions::Files,
             agent_skills: repoctl_core::AgentSkills::Files,

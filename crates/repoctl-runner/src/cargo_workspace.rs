@@ -8,7 +8,7 @@
 //! that cannot be attributed falls back to the caller's repo-wide handling.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     path::Path,
 };
 
@@ -33,34 +33,34 @@ pub struct FileVersions {
     pub new: Option<String>,
 }
 
-/// Projects reached by a change to the root `Cargo.toml` or `Cargo.lock`.
+/// Projects reached by a change to the root `Cargo.toml` or `Cargo.lock` using pre-loaded
+/// workspace members.
 ///
 /// Returns `None` when the change cannot be attributed: the file is not part of a root workspace on
 /// both sides, a file does not parse, a settings change every member inherits, or a lock entry
 /// without a source that is not a workspace member.
-pub(super) fn affected_projects(
-    root: &Path,
+pub(super) fn affected_projects_with_members(
+    members: &Members,
     projects: &[ProjectManifest],
     file: &str,
     versions: &FileVersions,
 ) -> Option<BTreeSet<ProjectName>> {
-    let members = Members::read(root)?;
     let directories = match file {
-        ROOT_LOCK => lock_change(&members, versions)?,
-        ROOT_MANIFEST => manifest_change(&members, versions)?,
+        ROOT_LOCK => lock_change(members, versions)?,
+        ROOT_MANIFEST => manifest_change(members, versions)?,
         _ => return None,
     };
     Some(owning_projects(projects, &directories))
 }
 
 /// Workspace members of the current root manifest: package name to member directory.
-struct Members {
+pub(super) struct Members {
     directories: BTreeMap<String, String>,
     manifests: BTreeMap<String, DocumentMut>,
 }
 
 impl Members {
-    fn read(root: &Path) -> Option<Self> {
+    pub(super) fn read(root: &Path) -> Option<Self> {
         let manifest = read_document(&root.join(ROOT_MANIFEST))?;
         let workspace = manifest.get("workspace")?.as_table()?;
         let mut directories = BTreeMap::new();
@@ -231,10 +231,17 @@ impl Lock {
             dependencies.push((package.clone(), strings(table.get("dependencies"))));
             entries.insert(package, to_json(&Item::Table(table.clone())));
         }
+        let mut by_name: HashMap<&str, Vec<&Package>> = HashMap::with_capacity(entries.len());
+        for package in entries.keys() {
+            by_name
+                .entry(package.name.as_str())
+                .or_default()
+                .push(package);
+        }
         let mut dependents: BTreeMap<Package, BTreeSet<Package>> = BTreeMap::new();
         for (package, references) in dependencies {
             for reference in references {
-                let dependency = resolve(&entries, &reference)?;
+                let dependency = resolve(&by_name, &reference)?;
                 dependents
                     .entry(dependency)
                     .or_default()
@@ -249,7 +256,7 @@ impl Lock {
 }
 
 /// Resolves a lockfile dependency reference: `name`, `name version` or `name version (source)`.
-fn resolve(entries: &BTreeMap<Package, Value>, reference: &str) -> Option<Package> {
+fn resolve(by_name: &HashMap<&str, Vec<&Package>>, reference: &str) -> Option<Package> {
     let mut parts = reference.splitn(3, ' ');
     let name = parts.next()?;
     let version = parts.next();
@@ -257,9 +264,9 @@ fn resolve(entries: &BTreeMap<Package, Value>, reference: &str) -> Option<Packag
         .next()
         .and_then(|source| source.strip_prefix('('))
         .and_then(|source| source.strip_suffix(')'));
-    let mut candidates = entries.keys().filter(|package| {
-        package.name == name
-            && version.is_none_or(|version| package.version == version)
+    let bucket = by_name.get(name)?;
+    let mut candidates = bucket.iter().copied().filter(|package| {
+        version.is_none_or(|version| package.version == version)
             && source.is_none_or(|source| package.source.as_deref() == Some(source))
     });
     let package = candidates.next()?;

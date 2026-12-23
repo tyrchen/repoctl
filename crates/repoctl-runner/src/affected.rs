@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use globset::Glob;
+use globset::{Glob, GlobSet, GlobSetBuilder};
 use repoctl_core::{
     AffectedReason, AffectedReport, Diagnostic, EdgeKind, ProjectManifest, ProjectName,
     RepoRelativePath, RepoSnapshot, TaskName,
@@ -10,16 +10,20 @@ use repoctl_core::{
 
 use super::unique_strings;
 
-/// Projects that changes of repository-root Cargo files reach, keyed by the changed file. A root
-/// Cargo file missing here is a repo-wide change.
-pub(super) type CargoAttribution = BTreeMap<RepoRelativePath, BTreeSet<ProjectName>>;
+/// Projects that changes of repository-root workspace files (`Cargo.toml`, `Cargo.lock`,
+/// `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `uv.lock`, `pyproject.toml`) reach, keyed by the
+/// changed file with a human-readable attribution reason. Any root workspace file absent here
+/// falls back to repo-wide impact.
+pub(super) type WorkspaceAttribution =
+    BTreeMap<RepoRelativePath, (BTreeSet<ProjectName>, &'static str)>;
 
 pub(super) fn compute_affected(
     snapshot: &RepoSnapshot,
     changed_files: &[RepoRelativePath],
-    cargo: &CargoAttribution,
+    workspace: &WorkspaceAttribution,
     requested_tasks: &[TaskName],
 ) -> AffectedReport {
+    let proto_matchers = compile_project_proto_matchers(&snapshot.projects);
     let mut direct = BTreeSet::new();
     let mut transitive = BTreeSet::new();
     let mut reasons = Vec::new();
@@ -27,14 +31,10 @@ pub(super) fn compute_affected(
     let mut reviewers = BTreeSet::new();
     let mut diagnostics = Vec::new();
     for changed_file in changed_files {
-        if let Some(projects) = cargo.get(changed_file) {
+        if let Some((projects, explanation)) = workspace.get(changed_file) {
             for project in projects {
                 direct.insert(project.clone());
-                reasons.push(reason(
-                    changed_file,
-                    project,
-                    "root Cargo workspace change reaches project crates",
-                ));
+                reasons.push(reason(changed_file, project, explanation));
             }
             continue;
         }
@@ -53,14 +53,18 @@ pub(super) fn compute_affected(
             risk_flags.push("prod-iac".to_string());
         }
         let mut owned = false;
-        for project in &snapshot.projects {
+        for (index, project) in snapshot.projects.iter().enumerate() {
             if project.contains_path(changed_file) {
                 owned = true;
                 direct.insert(project.name.clone());
                 reasons.push(reason(changed_file, &project.name, "project file changed"));
                 reviewers.extend(project.owners.iter().cloned());
             }
-            if proto_change_affects_project(project, changed_file) {
+            if proto_matchers
+                .get(index)
+                .and_then(Option::as_ref)
+                .is_some_and(|matcher| matcher.is_match(changed_file.as_str()))
+            {
                 owned = true;
                 direct.insert(project.name.clone());
                 reasons.push(reason(
@@ -166,19 +170,26 @@ fn reason(path: &RepoRelativePath, project: &ProjectName, message: &str) -> Affe
     }
 }
 
-fn proto_change_affects_project(
-    project: &ProjectManifest,
-    changed_file: &RepoRelativePath,
-) -> bool {
-    project
-        .protos
-        .owns
+fn compile_project_proto_matchers(projects: &[ProjectManifest]) -> Vec<Option<GlobSet>> {
+    projects
         .iter()
-        .chain(project.protos.consumes.iter())
-        .any(|pattern| {
-            Glob::new(pattern.as_str())
-                .is_ok_and(|glob| glob.compile_matcher().is_match(changed_file.as_str()))
+        .map(|project| {
+            let mut builder = GlobSetBuilder::new();
+            let mut has_any = false;
+            for pattern in project
+                .protos
+                .owns
+                .iter()
+                .chain(project.protos.consumes.iter())
+            {
+                if let Ok(glob) = Glob::new(pattern.as_str()) {
+                    builder.add(glob);
+                    has_any = true;
+                }
+            }
+            has_any.then(|| builder.build().ok()).flatten()
         })
+        .collect()
 }
 
 fn propagate_reverse_dependencies(

@@ -15,25 +15,28 @@ use std::{
     process::ExitCode,
 };
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap_complete::{Shell, generate};
 use repoctl::{
     AdoptionApplyRequest, AdoptionCiMode, AdoptionOutputFormat, AdoptionPlan, AdoptionPlanRequest,
     AdoptionVerifyRequest, AffectedReport, AffectedRequest, AiContext, AiContextRequest,
-    BoundaryLintRequest, CiFallback, CiMatrixReport, CiMatrixRequest, CiProvider, CiWorkflowReport,
+    BoundaryLintRequest, CachePruneReport, CachePruneRequest, CacheStatusReport,
+    CacheStatusRequest, CiFallback, CiMatrixReport, CiMatrixRequest, CiProvider, CiWorkflowReport,
     CiWorkflowRequest, CodeLanguage, CodeSizeFinding, CodeSizeInspectionReport,
-    CodeSizeInspectionRequest, CodeSizeInspectionSummary, CodeSizeRuleKind, CodeSizeScope,
-    CodegenCheckReport, CodegenCheckRequest, DependencyRewriteMode, Diagnostic, DoctorReport,
-    DoctorRequest, DoctorStatus, ExplainReport, ExplainRequest, FileOperation, GraphPrintReport,
-    GraphPrintRequest, GraphValidateRequest, HygieneCheckRequest, HygieneCleanRequest,
-    HygieneReport, IacFacadeReport, IacFacadeRequest, IacProvider, InitPlan, InitProfile,
-    InitRequest, InspectionFailOn, NewProjectRequest, OpsJournalAction, OpsJournalReport,
-    OpsJournalRequest, OpsPlan, OpsPlanRequest, OpsReconcileReport, OpsReconcileRequest,
-    OpsVerifyReport, OpsVerifyRequest, OwnerHandle, PrSummary, PrSummaryRequest, ProcessCommand,
-    ProjectKind, ProjectName, ProtoFacadeReport, ProtoFacadeRequest, ProtoOperation,
-    ProtoPackageName, ProviderCapabilityReport, ProviderCapabilityRequest, RenderPlan, RepoLayout,
-    RepoName, RepoRelativePath, Repoctl, RepoctlError, Severity, SkillsFacadeRequest, TaskName,
-    TaskRunReport, TaskRunRequest, TemplateListReport, TemplateListRequest, TemplateRenderRequest,
-    TemplateSource, ValidationMode, ValidationReport, WorkspaceName,
+    CodeSizeInspectionRequest, CodeSizeInspectionSummary, CodeSizeRankEntry, CodeSizeRuleKind,
+    CodeSizeScope, CodegenCheckReport, CodegenCheckRequest, DependencyRewriteMode, Diagnostic,
+    DoctorReport, DoctorRequest, DoctorStatus, ExplainReport, ExplainRequest, FileOperation,
+    GraphPrintReport, GraphPrintRequest, GraphValidateRequest, HygieneCheckRequest,
+    HygieneCleanRequest, HygieneReport, IacFacadeReport, IacFacadeRequest, IacProvider, InitPlan,
+    InitProfile, InitRequest, InspectionFailOn, NewProjectRequest, OpsJournalAction,
+    OpsJournalReport, OpsJournalRequest, OpsPlan, OpsPlanRequest, OpsReconcileReport,
+    OpsReconcileRequest, OpsVerifyReport, OpsVerifyRequest, OwnerHandle, PrSummary,
+    PrSummaryRequest, ProcessCommand, ProjectKind, ProjectName, ProtoFacadeReport,
+    ProtoFacadeRequest, ProtoOperation, ProtoPackageName, ProviderCapabilityReport,
+    ProviderCapabilityRequest, RenderPlan, RepoLayout, RepoName, RepoRelativePath, Repoctl,
+    RepoctlError, Severity, SkillsFacadeRequest, TaskName, TaskRunReport, TaskRunRequest,
+    TemplateListReport, TemplateListRequest, TemplateRenderRequest, TemplateSource, ValidationMode,
+    ValidationReport, WorkspaceName,
 };
 
 mod interactive;
@@ -106,6 +109,12 @@ enum Command {
         /// Print only diagnostics that need edits.
         #[arg(long)]
         agent: bool,
+        /// Run only the selected doctor sections (comma-separated or repeated).
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        /// Skip the selected doctor sections (comma-separated or repeated).
+        #[arg(long, value_delimiter = ',')]
+        skip: Vec<String>,
         /// Output format.
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
@@ -188,6 +197,9 @@ enum Command {
         /// Plan without running commands.
         #[arg(long)]
         dry_run: bool,
+        /// Stop scheduling new tasks after the first task failure.
+        #[arg(long)]
+        fail_fast: bool,
         /// Maximum task concurrency.
         #[arg(long)]
         concurrency: Option<NonZeroU32>,
@@ -277,6 +289,50 @@ enum Command {
     Skills {
         #[command(subcommand)]
         command: SkillsCommand,
+    },
+    /// Inspect and prune the local task cache.
+    Cache {
+        #[command(subcommand)]
+        command: CacheCommand,
+    },
+    /// Generate shell completion scripts.
+    Completions {
+        /// Target shell (`bash`, `zsh`, `fish`, `powershell`, `elvish`).
+        shell: Shell,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CacheCommand {
+    /// Show local task cache statistics.
+    Status {
+        /// Repository root or path inside the repo.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Output format.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
+    },
+    /// Prune local task cache entries and unreferenced blobs.
+    Prune {
+        /// Repository root or path inside the repo.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Evict oldest task entries until total cache size fits within this byte limit.
+        #[arg(long)]
+        max_bytes: Option<u64>,
+        /// Evict task entries older than this many days.
+        #[arg(long)]
+        max_age_days: Option<u64>,
+        /// Remove all task entries and blobs.
+        #[arg(long)]
+        all: bool,
+        /// Preview removals without deleting files.
+        #[arg(long)]
+        dry_run: bool,
+        /// Output format.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
     },
 }
 
@@ -576,6 +632,9 @@ enum InspectCommand {
         /// Process exit behavior.
         #[arg(long, value_enum, default_value_t = InspectionFailOnArg::Never)]
         fail_on: InspectionFailOnArg,
+        /// Show the top N largest files and functions regardless of threshold.
+        #[arg(long)]
+        top: Option<NonZeroU32>,
         /// Output format.
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
@@ -1105,6 +1164,8 @@ fn run() -> Result<ExitCode, RepoctlError> {
             changed_files,
             tasks,
             agent,
+            only,
+            skip,
             format,
         } => {
             let report = repoctl.doctor(DoctorRequest {
@@ -1114,6 +1175,8 @@ fn run() -> Result<ExitCode, RepoctlError> {
                 changed_files: parse_changed_files(changed_files)?,
                 tasks: parse_tasks_or_default(tasks)?,
                 agent,
+                only,
+                skip,
             });
             render_doctor_report(&report, format, agent)?;
             Ok(exit_for_doctor_report(&report))
@@ -1175,6 +1238,7 @@ fn run() -> Result<ExitCode, RepoctlError> {
             base,
             head,
             dry_run,
+            fail_fast,
             concurrency,
             format,
         } => {
@@ -1190,6 +1254,7 @@ fn run() -> Result<ExitCode, RepoctlError> {
                 head,
                 concurrency,
                 dry_run,
+                fail_fast,
             })?;
             render_task_report(&report, format)?;
             Ok(exit_for_diagnostics(&report.diagnostics))
@@ -1253,6 +1318,7 @@ fn run() -> Result<ExitCode, RepoctlError> {
                         head: None,
                         concurrency: None,
                         dry_run,
+                        fail_fast: false,
                     },
                     install,
                 )?;
@@ -1386,6 +1452,7 @@ fn run() -> Result<ExitCode, RepoctlError> {
                 languages,
                 rules,
                 fail_on,
+                top,
                 format,
             } => {
                 let fail_on = InspectionFailOn::from(fail_on);
@@ -1410,6 +1477,7 @@ fn run() -> Result<ExitCode, RepoctlError> {
                     languages: languages.into_iter().map(Into::into).collect(),
                     rules: rules.into_iter().map(Into::into).collect(),
                     fail_on,
+                    top,
                 };
                 let report = repoctl.inspect_code_size(request)?;
                 render_code_size_report(&report, format)?;
@@ -1680,6 +1748,36 @@ fn run() -> Result<ExitCode, RepoctlError> {
                 Ok(exit_for_diagnostics(&report.diagnostics))
             }
         },
+        Command::Cache { command } => match command {
+            CacheCommand::Status { repo, format } => {
+                let report = repoctl.cache_status(CacheStatusRequest { repo })?;
+                render_cache_status(&report, format)?;
+                Ok(ExitCode::SUCCESS)
+            }
+            CacheCommand::Prune {
+                repo,
+                max_bytes,
+                max_age_days,
+                all,
+                dry_run,
+                format,
+            } => {
+                let report = repoctl.cache_prune(CachePruneRequest {
+                    repo,
+                    max_bytes,
+                    max_age_days,
+                    all,
+                    dry_run,
+                })?;
+                render_cache_prune(&report, format)?;
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+        Command::Completions { shell } => {
+            let mut cmd = Cli::command();
+            generate(shell, &mut cmd, "repoctl", &mut io::stdout());
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
@@ -2371,10 +2469,32 @@ fn render_task_report(report: &TaskRunReport, format: OutputFormat) -> Result<()
             let mut output = String::new();
             append_title(&mut output, "Task report");
             append_command_table(&mut output, "Planned commands", &report.commands);
+            let cached_count = report
+                .outputs
+                .iter()
+                .filter(|item| item.output.cached)
+                .count();
+            let total_ms: u64 = report
+                .outputs
+                .iter()
+                .filter_map(|item| item.output.duration_millis)
+                .sum();
             append_table(
                 &mut output,
-                &format!("Results ({})", report.outputs.len()),
-                &["Project", "Workspace", "Task", "Status"],
+                &format!(
+                    "Results ({}, cached {}, total {}ms)",
+                    report.outputs.len(),
+                    cached_count,
+                    total_ms
+                ),
+                &[
+                    "Project",
+                    "Workspace",
+                    "Task",
+                    "Status",
+                    "Cache",
+                    "Duration",
+                ],
                 report
                     .outputs
                     .iter()
@@ -2384,12 +2504,74 @@ fn render_task_report(report: &TaskRunReport, format: OutputFormat) -> Result<()
                             output_item.workspace.to_string(),
                             output_item.task.to_string(),
                             output_item.output.status.to_string(),
+                            if output_item.output.cached {
+                                "hit".to_string()
+                            } else {
+                                "miss".to_string()
+                            },
+                            output_item
+                                .output
+                                .duration_millis
+                                .map_or_else(|| "-".to_string(), |ms| format!("{ms}ms")),
                         ]
                     })
                     .collect(),
             );
             append_failed_output(&mut output, report);
             append_diagnostics(&mut output, &report.diagnostics);
+            write_stdout(&output)
+        }
+    }
+}
+
+fn render_cache_status(
+    report: &CacheStatusReport,
+    format: OutputFormat,
+) -> Result<(), RepoctlError> {
+    match format {
+        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Human => {
+            let mut output = String::new();
+            append_title(&mut output, "Task cache status");
+            let _ = writeln!(output, "Directory: {}", report.cache_dir);
+            let _ = writeln!(
+                output,
+                "Entries: {} ({} bytes)  Blobs: {} ({} bytes, {} orphan)",
+                report.task_entries,
+                report.metadata_bytes,
+                report.blob_count,
+                report.blob_bytes,
+                report.orphan_blobs
+            );
+            let _ = writeln!(output, "Total: {} bytes", report.total_bytes);
+            write_stdout(&output)
+        }
+    }
+}
+
+fn render_cache_prune(report: &CachePruneReport, format: OutputFormat) -> Result<(), RepoctlError> {
+    match format {
+        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Human => {
+            let mut output = String::new();
+            append_title(
+                &mut output,
+                if report.dry_run {
+                    "Task cache prune (dry-run)"
+                } else {
+                    "Task cache prune"
+                },
+            );
+            let _ = writeln!(
+                output,
+                "Removed: {} entries, {} blobs ({} bytes reclaimed)",
+                report.removed_entries, report.removed_blobs, report.reclaimed_bytes
+            );
+            let _ = writeln!(
+                output,
+                "Remaining: {} entries ({} bytes)",
+                report.remaining_entries, report.remaining_bytes
+            );
             write_stdout(&output)
         }
     }
@@ -2608,6 +2790,14 @@ fn format_code_size_report_human(report: &CodeSizeInspectionReport) -> String {
             report.findings.iter().map(finding_row).collect(),
         );
     }
+    if !report.largest.is_empty() {
+        append_table(
+            &mut output,
+            &format!("Largest items (top {})", report.largest.len()),
+            &["Rule", "Lines", "Limit", "Path", "Symbol"],
+            report.largest.iter().map(rank_row).collect(),
+        );
+    }
     if !report.skipped.is_empty() {
         append_table(
             &mut output,
@@ -2647,6 +2837,21 @@ fn finding_row(finding: &CodeSizeFinding) -> Vec<String> {
         finding.path.to_string(),
         format!("{}-{}", finding.start_line.get(), finding.end_line.get()),
         finding.message.clone(),
+    ]
+}
+
+fn rank_row(entry: &CodeSizeRankEntry) -> Vec<String> {
+    vec![
+        code_size_rule_label(entry.rule).to_string(),
+        entry.measured_lines.to_string(),
+        entry.limit.to_string(),
+        format!(
+            "{}:{}-{}",
+            entry.path,
+            entry.start_line.get(),
+            entry.end_line.get()
+        ),
+        entry.symbol.clone().unwrap_or_else(|| "-".to_string()),
     ]
 }
 
@@ -3390,7 +3595,7 @@ mod tests {
             .with_path(".agents/skills/repoctl/SKILL.md")
             .with_help("run repoctl skills sync");
         let second = Diagnostic::error("skills.out_of_sync", "skill `b` is out of sync")
-            .with_path(".claude/skills/repoctl/SKILL.md")
+            .with_path(".agents/skills/pr-review/SKILL.md")
             .with_help("run repoctl skills sync");
 
         let output = format_doctor_agent_diagnostics(&[("skills", &first), ("skills", &second)]);
@@ -3398,7 +3603,7 @@ mod tests {
         assert!(output.contains("skills: error: 2 diagnostics with code `skills.out_of_sync`"));
         assert!(output.contains("paths:"));
         assert!(output.contains(".agents/skills/repoctl/SKILL.md"));
-        assert!(output.contains(".claude/skills/repoctl/SKILL.md"));
+        assert!(output.contains(".agents/skills/pr-review/SKILL.md"));
         assert!(output.contains("help: run repoctl skills sync"));
         assert!(!output.contains("skill `a` is out of sync"));
     }

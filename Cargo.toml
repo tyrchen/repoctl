@@ -3,7 +3,7 @@ members = ["crates/*", "apps/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.10.0"
+version = "0.11.0"
 authors = ["Tyr Chen <tyr.chen@gmail.com>"]
 edition = "2024"
 license-file = "LICENSE"
@@ -13,33 +13,35 @@ homepage = "https://github.com/tyrchen/repoctl"
 readme = "README.md"
 
 [workspace.dependencies]
-anyhow = "1.0.104"
-blake3 = "1.8.7"
+anyhow = "1.0.105"
+blake3 = "1.8.9"
 camino = { version = "1.2.6", features = ["serde1"] }
 cargo_metadata = "0.23.1"
-clap = { version = "4.6.7", features = ["derive"] }
-cliclack = "0.5.6"
-globset = "0.4.20"
-ignore = "0.4.33"
-memchr = "2.8.3"
-minijinja = "2.24.0"
+clap = { version = "4.6.10", features = ["derive"] }
+clap_complete = "4.6.12"
+cliclack = "0.5.8"
+globset = "0.4.22"
+ignore = "0.4.35"
+memchr = "2.8.4"
+minijinja = { version = "3.1.0", features = ["serde"] }
 rayon = "1.12.0"
-schemars = { version = "1.2.2", features = ["derive"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+schemars = { version = "1.2.3", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 serde_norway = "0.9.42"
-thiserror = "2.0.21"
-tokio = { version = "1.53.3", features = ["rt", "rt-multi-thread", "macros", "process", "io-util", "time", "fs"] }
-toml_edit = "0.25.17"
-tree-sitter = "0.26.13"
+tempfile = "3.27.0"
+thiserror = "2.0.24"
+tokio = { version = "1.55.0", features = ["rt", "rt-multi-thread", "macros", "process", "io-util", "time", "fs"] }
+toml_edit = "0.25.22"
+tree-sitter = "0.27.3"
 tree-sitter-python = "0.25.0"
 tree-sitter-rust = "0.24.2"
 tree-sitter-typescript = "0.23.2"
 
 # workspace crates
-repoctl-core = { path = "crates/core", version = "0.10.0" }
-repoctl-engine = { path = "crates/repoctl-engine", version = "0.10.0" }
-repoctl-inspect = { path = "crates/repoctl-inspect", version = "0.10.0" }
-repoctl-runner = { path = "crates/repoctl-runner", version = "0.10.0" }
-repoctl-scaffold = { path = "crates/repoctl-scaffold", version = "0.10.0" }
-repoctl = { path = "crates/repoctl", version = "0.10.0" }
+repoctl-core = { path = "crates/core", version = "0.11.0" }
+repoctl-engine = { path = "crates/repoctl-engine", version = "0.11.0" }
+repoctl-inspect = { path = "crates/repoctl-inspect", version = "0.11.0" }
+repoctl-runner = { path = "crates/repoctl-runner", version = "0.11.0" }
+repoctl-scaffold = { path = "crates/repoctl-scaffold", version = "0.11.0" }
+repoctl = { path = "crates/repoctl", version = "0.11.0" }

@@ -4,23 +4,28 @@ mod artifacts;
 mod inputs;
 
 use std::{
+    collections::BTreeSet,
     fs,
     io::{Read as _, Write as _},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
+    time::{Duration, SystemTime},
 };
 
 use artifacts::{read_entry, restore, snapshot_artifacts};
 use blake3::Hasher;
+pub(crate) use inputs::RuntimeProbeCache;
 use inputs::fingerprint;
 use repoctl_core::{
-    ProcessCommand, ProcessOutput, ProcessRunner, RepoRelativePath, RepoSnapshot, RepoctlError,
+    CachePruneReport, CachePruneRequest, CacheStatusReport, ProcessCommand, ProcessOutput,
+    ProcessRunner, RepoRelativePath, RepoSnapshot, RepoctlError,
 };
 use serde::{Deserialize, Serialize};
 
+pub(super) const CACHE_VERSION: u32 = 2;
 const MAX_ENTRY_BYTES: usize = 67_108_864;
 const MAX_ARTIFACTS: usize = 4096;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -39,11 +44,254 @@ struct Entry {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Artifact {
     path: RepoRelativePath,
-    bytes: Vec<u8>,
     digest: String,
+    #[serde(default)]
+    size_bytes: u64,
     executable: bool,
     #[serde(default)]
     directory: bool,
+}
+
+pub(super) fn tasks_dir(root: &Path) -> PathBuf {
+    root.join(".repoctl/cache/tasks")
+}
+
+pub(super) fn blobs_dir(root: &Path) -> PathBuf {
+    root.join(".repoctl/cache/blobs")
+}
+
+pub(crate) fn status(root: &Path) -> Result<CacheStatusReport, RepoctlError> {
+    let tasks = tasks_dir(root);
+    let blobs = blobs_dir(root);
+    let mut task_entries = 0_u64;
+    let mut metadata_bytes = 0_u64;
+    let mut referenced_blobs = BTreeSet::new();
+
+    if tasks.is_dir() {
+        for entry in fs::read_dir(&tasks)
+            .map_err(|source| RepoctlError::io(tasks.display().to_string(), source))?
+        {
+            let entry =
+                entry.map_err(|source| RepoctlError::io(tasks.display().to_string(), source))?;
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata()
+                && meta.is_file()
+            {
+                task_entries = task_entries.saturating_add(1);
+                metadata_bytes = metadata_bytes.saturating_add(meta.len());
+                if let Ok(bytes) = bounded_read(&path, MAX_ENTRY_BYTES)
+                    && let Ok(parsed) = serde_json::from_slice::<Entry>(&bytes)
+                {
+                    for artifact in parsed.artifacts {
+                        if !artifact.directory {
+                            referenced_blobs.insert(artifact.digest);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut blob_count = 0_u64;
+    let mut blob_bytes = 0_u64;
+    let mut orphan_blobs = 0_u64;
+    if blobs.is_dir() {
+        for entry in fs::read_dir(&blobs)
+            .map_err(|source| RepoctlError::io(blobs.display().to_string(), source))?
+        {
+            let entry =
+                entry.map_err(|source| RepoctlError::io(blobs.display().to_string(), source))?;
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata()
+                && meta.is_file()
+            {
+                blob_count = blob_count.saturating_add(1);
+                blob_bytes = blob_bytes.saturating_add(meta.len());
+                if !referenced_blobs.contains(name) {
+                    orphan_blobs = orphan_blobs.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    Ok(CacheStatusReport {
+        cache_dir: ".repoctl/cache".to_string(),
+        task_entries,
+        blob_count,
+        total_bytes: metadata_bytes.saturating_add(blob_bytes),
+        metadata_bytes,
+        blob_bytes,
+        orphan_blobs,
+    })
+}
+
+pub(crate) fn prune(
+    root: &Path,
+    request: &CachePruneRequest,
+) -> Result<CachePruneReport, RepoctlError> {
+    let tasks = tasks_dir(root);
+    let blobs = blobs_dir(root);
+    let now = SystemTime::now();
+    let max_age = request
+        .max_age_days
+        .map(|days| Duration::from_secs(days.saturating_mul(86_400)));
+
+    struct TaskMeta {
+        path: PathBuf,
+        bytes: u64,
+        modified: SystemTime,
+        referenced: Vec<String>,
+        remove: bool,
+    }
+
+    let mut entries = Vec::new();
+    if tasks.is_dir() {
+        for entry in fs::read_dir(&tasks)
+            .map_err(|source| RepoctlError::io(tasks.display().to_string(), source))?
+        {
+            let entry =
+                entry.map_err(|source| RepoctlError::io(tasks.display().to_string(), source))?;
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            let referenced = bounded_read(&path, MAX_ENTRY_BYTES)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok())
+                .map(|parsed| {
+                    parsed
+                        .artifacts
+                        .into_iter()
+                        .filter(|artifact| !artifact.directory)
+                        .map(|artifact| artifact.digest)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let expired = max_age
+                .is_some_and(|limit| now.duration_since(modified).is_ok_and(|age| age > limit));
+            entries.push(TaskMeta {
+                path,
+                bytes: meta.len(),
+                modified,
+                referenced,
+                remove: request.all || expired,
+            });
+        }
+    }
+
+    let mut blob_sizes = std::collections::BTreeMap::<String, (PathBuf, u64)>::new();
+    if blobs.is_dir() {
+        for entry in fs::read_dir(&blobs)
+            .map_err(|source| RepoctlError::io(blobs.display().to_string(), source))?
+        {
+            let entry =
+                entry.map_err(|source| RepoctlError::io(blobs.display().to_string(), source))?;
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata()
+                && meta.is_file()
+            {
+                blob_sizes.insert(name.to_string(), (path, meta.len()));
+            }
+        }
+    }
+
+    if let Some(max_bytes) = request.max_bytes {
+        // Evict oldest surviving entries until total surviving metadata + referenced blobs fits.
+        entries.sort_by_key(|entry| entry.modified);
+        loop {
+            let live_meta: u64 = entries
+                .iter()
+                .filter(|entry| !entry.remove)
+                .map(|entry| entry.bytes)
+                .sum();
+            let live_blobs: BTreeSet<&str> = entries
+                .iter()
+                .filter(|entry| !entry.remove)
+                .flat_map(|entry| entry.referenced.iter().map(String::as_str))
+                .collect();
+            let live_blob_bytes: u64 = live_blobs
+                .iter()
+                .filter_map(|digest| blob_sizes.get(*digest).map(|(_, size)| *size))
+                .sum();
+            if live_meta.saturating_add(live_blob_bytes) <= max_bytes {
+                break;
+            }
+            let Some(oldest) = entries.iter_mut().find(|entry| !entry.remove) else {
+                break;
+            };
+            oldest.remove = true;
+        }
+    }
+
+    let surviving_blobs: BTreeSet<String> = entries
+        .iter()
+        .filter(|entry| !entry.remove)
+        .flat_map(|entry| entry.referenced.iter().cloned())
+        .collect();
+
+    let mut removed_entries = 0_u64;
+    let mut reclaimed_bytes = 0_u64;
+    let mut remaining_entries = 0_u64;
+    let mut remaining_bytes = 0_u64;
+
+    for entry in &entries {
+        if entry.remove {
+            removed_entries = removed_entries.saturating_add(1);
+            reclaimed_bytes = reclaimed_bytes.saturating_add(entry.bytes);
+            if !request.dry_run {
+                safe_path(root, &entry.path)?;
+                let _ = fs::remove_file(&entry.path);
+            }
+        } else {
+            remaining_entries = remaining_entries.saturating_add(1);
+            remaining_bytes = remaining_bytes.saturating_add(entry.bytes);
+        }
+    }
+
+    let mut removed_blobs = 0_u64;
+    for (digest, (path, size)) in &blob_sizes {
+        if request.all || !surviving_blobs.contains(digest) {
+            removed_blobs = removed_blobs.saturating_add(1);
+            reclaimed_bytes = reclaimed_bytes.saturating_add(*size);
+            if !request.dry_run {
+                safe_path(root, path)?;
+                let _ = fs::remove_file(path);
+            }
+        } else {
+            remaining_bytes = remaining_bytes.saturating_add(*size);
+        }
+    }
+
+    Ok(CachePruneReport {
+        removed_entries,
+        removed_blobs,
+        reclaimed_bytes,
+        remaining_entries,
+        remaining_bytes,
+        dry_run: request.dry_run,
+    })
 }
 
 pub(super) fn run(
@@ -52,6 +300,7 @@ pub(super) fn run(
     snapshot: &RepoSnapshot,
     no_cache: bool,
     preceding_fingerprints: &[Option<String>],
+    runtime_cache: &RuntimeProbeCache,
 ) -> Result<ProcessOutput, RepoctlError> {
     if no_cache || !command.execution.cache.enabled {
         return runner.run(command);
@@ -69,14 +318,20 @@ pub(super) fn run(
         );
         return Ok(output);
     }
-    let key = fingerprint(runner, command, snapshot, preceding_fingerprints)?;
+    let key = fingerprint(
+        runner,
+        command,
+        snapshot,
+        preceding_fingerprints,
+        runtime_cache,
+    )?;
     let root = snapshot.root.absolute.as_std_path();
     let dir = root.join(".repoctl/cache/tasks");
     safe_path(root, &dir)?;
     let path = dir.join(format!("{key}.json"));
     safe_path(root, &path)?;
     let existed = path.exists();
-    if let Some(entry) = read_entry(&path, &key, command) {
+    if let Some(entry) = read_entry(root, &path, &key, command) {
         restore(root, &entry)?;
         let mut output = entry.output;
         output.cached = true;
@@ -95,7 +350,7 @@ pub(super) fn run(
     let mut stored_output = output.clone();
     stored_output.cache_warning = None;
     let entry = Entry {
-        version: 1,
+        version: CACHE_VERSION,
         key,
         output: stored_output,
         roots: command.execution.cache.outputs.clone(),
@@ -236,35 +491,36 @@ fn overlaps_input(command: &ProcessCommand, output: &RepoRelativePath) -> bool {
     })
 }
 
+pub(super) const ROOT_CONFIG_FILES: &[&str] = &[
+    "repo.yaml",
+    "Cargo.toml",
+    "Cargo.lock",
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "pyproject.toml",
+    "uv.lock",
+    "rust-toolchain.toml",
+    "rust-toolchain",
+    ".cargo/config.toml",
+    ".cargo/config",
+    "Makefile",
+    "makefile",
+    "GNUmakefile",
+    "Makefile.toml",
+    "Justfile",
+    "justfile",
+    ".justfile",
+    "Taskfile.yaml",
+    "Taskfile.yml",
+];
+
 fn root_config(path: &str) -> bool {
-    matches!(
-        path,
-        "repo.yaml"
-            | "Cargo.toml"
-            | "Cargo.lock"
-            | "package.json"
-            | "package-lock.json"
-            | "pnpm-lock.yaml"
-            | "pnpm-workspace.yaml"
-            | "yarn.lock"
-            | "bun.lock"
-            | "bun.lockb"
-            | "pyproject.toml"
-            | "uv.lock"
-            | "rust-toolchain.toml"
-            | "rust-toolchain"
-            | ".cargo/config.toml"
-            | ".cargo/config"
-            | "Makefile"
-            | "makefile"
-            | "GNUmakefile"
-            | "Makefile.toml"
-            | "Justfile"
-            | "justfile"
-            | ".justfile"
-            | "Taskfile.yaml"
-            | "Taskfile.yml"
-    )
+    ROOT_CONFIG_FILES.contains(&path)
 }
 
 fn artifact_fingerprint(key: &str, artifacts: &[Artifact]) -> String {

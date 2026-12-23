@@ -36,7 +36,7 @@ the inner coding loop unless the graph or boundaries are changing.
    - `foundations/<name>/` - platform service plus public clients.
    - `protos/` - source contracts owned by declared packages.
    - `core-infra/` - shared infrastructure.
-   - `.agents/skills/`, `.codex/skills/`, `templates/`, `.github/` - repo-wide policy or tooling.
+   - `.agents/skills/`, `templates/`, `.github/` - repo-wide policy or tooling.
 
 2. **Read the nearest manifest when ownership is unclear**:
 

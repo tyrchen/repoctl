@@ -1,10 +1,93 @@
 //! Merge-base-aware Git ranges and NUL-safe local change discovery.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 use repoctl_core::{ProcessCommand, RepoRelativePath, RepoctlError, TaskExecutionOptions};
 
 use super::{GitProvider, cargo_workspace::FileVersions, process::run_bytes};
+
+type ChangedFilesKey = (Option<PathBuf>, String, String);
+type FileVersionsKey = (Option<PathBuf>, String, String, String);
+
+/// Command-scoped memoizing wrapper around any [`GitProvider`].
+///
+/// Deduplicates identical `git diff` and `git show` queries across parallel `doctor` sections.
+pub struct CachingGitProvider {
+    inner: Arc<dyn GitProvider>,
+    changed_files: Mutex<HashMap<ChangedFilesKey, Vec<RepoRelativePath>>>,
+    file_versions: Mutex<HashMap<FileVersionsKey, Option<FileVersions>>>,
+}
+
+impl std::fmt::Debug for CachingGitProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CachingGitProvider").finish_non_exhaustive()
+    }
+}
+
+impl CachingGitProvider {
+    /// Creates a caching wrapper around `inner`.
+    pub fn new(inner: Arc<dyn GitProvider>) -> Self {
+        Self {
+            inner,
+            changed_files: Mutex::new(HashMap::new()),
+            file_versions: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl GitProvider for CachingGitProvider {
+    fn changed_files(
+        &self,
+        repo: Option<&Path>,
+        base: &str,
+        head: &str,
+    ) -> Result<Vec<RepoRelativePath>, RepoctlError> {
+        let key = (
+            repo.map(Path::to_path_buf),
+            base.to_string(),
+            head.to_string(),
+        );
+        if let Ok(guard) = self.changed_files.lock()
+            && let Some(cached) = guard.get(&key)
+        {
+            return Ok(cached.clone());
+        }
+        let result = self.inner.changed_files(repo, base, head)?;
+        if let Ok(mut guard) = self.changed_files.lock() {
+            guard.insert(key, result.clone());
+        }
+        Ok(result)
+    }
+
+    fn file_versions(
+        &self,
+        repo: Option<&Path>,
+        base: &str,
+        head: &str,
+        path: &RepoRelativePath,
+    ) -> Result<Option<FileVersions>, RepoctlError> {
+        let key = (
+            repo.map(Path::to_path_buf),
+            base.to_string(),
+            head.to_string(),
+            path.to_string(),
+        );
+        if let Ok(guard) = self.file_versions.lock()
+            && let Some(cached) = guard.get(&key)
+        {
+            return Ok(cached.clone());
+        }
+        let result = self.inner.file_versions(repo, base, head, path)?;
+        if let Ok(mut guard) = self.file_versions.lock() {
+            guard.insert(key, result.clone());
+        }
+        Ok(result)
+    }
+}
 
 /// Local Git provider including both sides of renamed paths.
 #[derive(Clone, Debug, Default)]

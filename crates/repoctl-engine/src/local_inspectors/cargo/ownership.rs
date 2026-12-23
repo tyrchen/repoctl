@@ -1,17 +1,18 @@
 //! Cargo workspace ownership for bounded offline adoption grouping.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use repoctl_core::{ProjectRelativePath, RepoRoot, RepoctlError};
 use toml_edit::DocumentMut;
 
 use super::{
-    MAX_MEMBERS, TraversalScope, enqueue_path_package, manifest_error, members, parse_toml,
-    patterns, read_manifest, visit_dependencies,
+    CargoManifestCache, MAX_MEMBERS, TraversalScope, enqueue_path_package, manifest_error, members,
+    parse_toml, patterns, read_manifest, visit_dependencies,
 };
 
 const MAX_TOTAL_BYTES: usize = 67_108_864;
@@ -28,13 +29,21 @@ pub(crate) fn workspace_roots(
         .map_err(|error| RepoctlError::io(root.absolute.clone(), error))?;
     let repository = absolute.as_std_path();
     let documents = load_documents(repository, manifests)?;
+    let mut cache = CargoManifestCache::default();
     let mut owners = BTreeMap::new();
     for (manifest, document) in &documents {
         if let Some(workspace) = document.get("workspace") {
             if workspace.as_table_like().is_none() {
                 return Err(manifest_error(manifest, "workspace must be a table"));
             }
-            collect_members(repository, manifest, document, &documents, &mut owners)?;
+            collect_members(
+                repository,
+                manifest,
+                document,
+                &documents,
+                &mut cache,
+                &mut owners,
+            )?;
         }
     }
     for (manifest, document) in &documents {
@@ -105,6 +114,7 @@ fn collect_members(
     manifest: &Path,
     document: &DocumentMut,
     documents: &Documents,
+    cache: &mut CargoManifestCache,
     owners: &mut BTreeMap<PathBuf, PathBuf>,
 ) -> Result<(), RepoctlError> {
     let directory = manifest
@@ -117,26 +127,44 @@ fn collect_members(
         exclusions: Some((&excluded, directory)),
         inventory: Some(&inventory),
     };
-    let mut queue = VecDeque::from([(manifest.to_path_buf(), document.clone())]);
-    for member in members(directory, manifest, document, &excluded, repository)? {
+    let mut queue = VecDeque::from([(manifest.to_path_buf(), Arc::new(document.clone()))]);
+    let mut queued = HashSet::from([manifest.to_path_buf()]);
+    for member in members(directory, manifest, document, &excluded, repository, cache)? {
         let doc = documents.get(&member).ok_or_else(|| {
             manifest_error(
                 &member,
                 "Cargo member is absent from the inventoried manifest set",
             )
         })?;
-        queue.push_back((member, doc.clone()));
+        if queued.insert(member.clone()) {
+            queue.push_back((member, Arc::new(doc.clone())));
+        }
     }
-    let mut visited = BTreeSet::new();
+    let mut visited = HashSet::new();
     while let Some((path, document)) = queue.pop_front() {
         if !visited.insert(path.clone()) {
             continue;
         }
         validate_member(&path, &document, manifest, documents, owners)?;
         owners.insert(path.clone(), manifest.to_path_buf());
-        visit_dependencies(&path, &document, repository, &mut |origin, local, _| {
-            enqueue_path_package(origin, local, &scope, repository, &visited, &mut queue)
-        })?;
+        visit_dependencies(
+            &path,
+            &document,
+            repository,
+            cache,
+            &mut |origin, local, _, cache| {
+                enqueue_path_package(
+                    origin,
+                    local,
+                    &scope,
+                    repository,
+                    cache,
+                    &visited,
+                    &mut queued,
+                    &mut queue,
+                )
+            },
+        )?;
     }
     Ok(())
 }

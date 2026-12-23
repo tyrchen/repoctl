@@ -1,26 +1,49 @@
 //! Conservative cache keys including source closure, runtimes and environment.
 
-use std::{collections::BTreeSet, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 use blake3::Hasher;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
 use repoctl_core::{
-    CommandSpec, ProcessCommand, ProcessRunner, RepoRelativePath, RepoSnapshot, RepoctlError,
+    CommandSpec, ProcessCommand, ProcessRunner, RepoGlob, RepoRelativePath, RepoSnapshot,
+    RepoctlError,
 };
 
 use super::{
-    MAX_ENTRY_BYTES, bounded_read, field, heavy, json_error, relative, root_config, safe_path,
+    MAX_ENTRY_BYTES, ROOT_CONFIG_FILES, bounded_read, field, heavy, json_error, relative,
+    root_config, safe_path,
 };
 
 const MAX_VISITED_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 64;
+
+/// Command-scoped cache of runtime version probe outputs (`cargo --version`, etc.).
+#[derive(Debug, Default)]
+pub(crate) struct RuntimeProbeCache {
+    entries: Mutex<HashMap<RuntimeProbeKey, (String, String)>>,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct RuntimeProbeKey {
+    program: String,
+    args: Vec<String>,
+    cwd: PathBuf,
+    path_env: Option<Vec<u8>>,
+    toolchain_env: Option<Vec<u8>>,
+    venv_env: Option<Vec<u8>>,
+}
 
 pub(super) fn fingerprint(
     runner: &Arc<dyn ProcessRunner>,
     command: &ProcessCommand,
     snapshot: &RepoSnapshot,
     preceding_fingerprints: &[Option<String>],
+    runtime_cache: &RuntimeProbeCache,
 ) -> Result<String, RepoctlError> {
     let mut hasher = Hasher::new();
     field(&mut hasher, env!("CARGO_PKG_VERSION").as_bytes());
@@ -51,7 +74,7 @@ pub(super) fn fingerprint(
                 .map_or(b"<unset>".as_slice(), |v| v.as_encoded_bytes()),
         );
     }
-    hash_runtimes(&mut hasher, runner, command)?;
+    hash_runtimes(&mut hasher, runner, command, runtime_cache)?;
     let mut builder = GlobSetBuilder::new();
     for pattern in &command.execution.cache.inputs {
         builder.add(
@@ -71,7 +94,14 @@ pub(super) fn fingerprint(
         .flat_map(|t| &t.execution.cache.outputs)
         .collect::<Vec<_>>();
     let root = snapshot.root.absolute.as_std_path();
-    let files = collect_files(root, &inputs, &roots, &outputs, MAX_VISITED_ENTRIES)?;
+    let files = collect_files_scoped(
+        root,
+        &inputs,
+        &command.execution.cache.inputs,
+        &roots,
+        &outputs,
+        MAX_VISITED_ENTRIES,
+    )?;
     for path in files {
         let absolute = root.join(path.as_str());
         safe_path(root, &absolute)?;
@@ -82,6 +112,90 @@ pub(super) fn fingerprint(
     Ok(hasher.finalize().to_hex().to_string())
 }
 
+fn collect_files_scoped(
+    root: &Path,
+    inputs: &GlobSet,
+    input_globs: &[RepoGlob],
+    roots: &[RepoRelativePath],
+    outputs: &[&RepoRelativePath],
+    entry_limit: usize,
+) -> Result<BTreeSet<RepoRelativePath>, RepoctlError> {
+    let Some(scoped_prefixes) = narrow_walk_prefixes(input_globs, roots) else {
+        return collect_files(root, inputs, roots, outputs, entry_limit);
+    };
+    let mut files = BTreeSet::new();
+    let mut visited = 0_usize;
+    // Include any present root workspace configuration files (including `.cargo/config*`).
+    for candidate in ROOT_CONFIG_FILES {
+        let path = root.join(candidate);
+        if let Ok(meta) = std::fs::symlink_metadata(&path)
+            && meta.file_type().is_file()
+            && let Ok(rel) = RepoRelativePath::new(*candidate)
+        {
+            files.insert(rel);
+        }
+    }
+    // Scan each narrowed subtree without walking unrelated projects.
+    for prefix in scoped_prefixes {
+        let start = root.join(prefix.as_str());
+        if !start.exists() {
+            continue;
+        }
+        walk_tree(
+            root,
+            &start,
+            inputs,
+            roots,
+            outputs,
+            entry_limit,
+            &mut visited,
+            &mut files,
+        )?;
+    }
+    Ok(files)
+}
+
+/// Returns narrowed repo-relative prefixes to walk when every input glob has a static leading
+/// path segment and at least one prefix exists. Returns `None` when a full root walk is required.
+fn narrow_walk_prefixes(
+    input_globs: &[RepoGlob],
+    roots: &[RepoRelativePath],
+) -> Option<Vec<RepoRelativePath>> {
+    let mut candidates = BTreeSet::new();
+    for root in roots {
+        if root.as_str() == "." {
+            return None;
+        }
+        candidates.insert(root.clone());
+    }
+    for glob in input_globs {
+        let static_prefix = glob
+            .as_str()
+            .split('/')
+            .take_while(|segment| !segment.contains(['*', '?', '[', '{']))
+            .collect::<Vec<_>>()
+            .join("/");
+        if static_prefix.is_empty() {
+            return None;
+        }
+        candidates.insert(RepoRelativePath::new(static_prefix).ok()?);
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut minimal: Vec<RepoRelativePath> = Vec::new();
+    for candidate in candidates {
+        if minimal
+            .iter()
+            .any(|existing| candidate.starts_with(existing))
+        {
+            continue;
+        }
+        minimal.push(candidate);
+    }
+    Some(minimal)
+}
+
 fn collect_files(
     root: &Path,
     inputs: &GlobSet,
@@ -90,23 +204,52 @@ fn collect_files(
     entry_limit: usize,
 ) -> Result<BTreeSet<RepoRelativePath>, RepoctlError> {
     let mut files = BTreeSet::new();
-    for (visited, entry) in WalkBuilder::new(root)
+    let mut visited = 0_usize;
+    walk_tree(
+        root,
+        root,
+        inputs,
+        roots,
+        outputs,
+        entry_limit,
+        &mut visited,
+        &mut files,
+    )?;
+    Ok(files)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_tree(
+    root: &Path,
+    start: &Path,
+    inputs: &GlobSet,
+    roots: &[RepoRelativePath],
+    outputs: &[&RepoRelativePath],
+    entry_limit: usize,
+    visited: &mut usize,
+    files: &mut BTreeSet<RepoRelativePath>,
+) -> Result<(), RepoctlError> {
+    let mut builder = WalkBuilder::new(start);
+    builder
         .hidden(false)
         .git_ignore(false)
         .git_exclude(false)
         .git_global(false)
         .ignore(false)
         .parents(false)
-        .filter_entry(|entry| !heavy(entry.file_name().to_string_lossy().as_ref()))
-        .build()
-        .enumerate()
-    {
+        .filter_entry(|entry| !heavy(entry.file_name().to_string_lossy().as_ref()));
+    let start_depth = start
+        .strip_prefix(root)
+        .map_or(0, |rel| rel.components().count());
+    for entry in builder.build() {
         let entry = entry.map_err(|error| RepoctlError::Environment(error.to_string()))?;
-        if visited >= entry_limit || entry.depth() > MAX_DEPTH {
+        let depth = start_depth.saturating_add(entry.depth());
+        if *visited >= entry_limit || depth > MAX_DEPTH {
             return Err(RepoctlError::Environment(format!(
                 "cache input traversal exceeds {entry_limit} entries or {MAX_DEPTH} levels"
             )));
         }
+        *visited = visited.saturating_add(1);
         if entry.path() == root {
             continue;
         }
@@ -139,13 +282,14 @@ fn collect_files(
             ));
         }
     }
-    Ok(files)
+    Ok(())
 }
 
 fn hash_runtimes(
     hasher: &mut Hasher,
     runner: &Arc<dyn ProcessRunner>,
     command: &ProcessCommand,
+    runtime_cache: &RuntimeProbeCache,
 ) -> Result<(), RepoctlError> {
     let mut probes = command.execution.cache.runtime.clone();
     if matches!(
@@ -157,7 +301,29 @@ fn hash_runtimes(
             args: vec!["--version".to_string()],
         });
     }
+    let cwd = command
+        .absolute_cwd
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(command.cwd.as_str()));
+    let path_env = std::env::var_os("PATH").map(|v| v.as_encoded_bytes().to_vec());
+    let toolchain_env = std::env::var_os("RUSTUP_TOOLCHAIN").map(|v| v.as_encoded_bytes().to_vec());
+    let venv_env = std::env::var_os("VIRTUAL_ENV").map(|v| v.as_encoded_bytes().to_vec());
     for probe in &probes {
+        let cache_key = RuntimeProbeKey {
+            program: probe.program.clone(),
+            args: probe.args.clone(),
+            cwd: cwd.clone(),
+            path_env: path_env.clone(),
+            toolchain_env: toolchain_env.clone(),
+            venv_env: venv_env.clone(),
+        };
+        if let Ok(guard) = runtime_cache.entries.lock()
+            && let Some((stdout, stderr)) = guard.get(&cache_key)
+        {
+            field(hasher, stdout.as_bytes());
+            field(hasher, stderr.as_bytes());
+            continue;
+        }
         let probe = ProcessCommand {
             program: probe.program.clone(),
             args: probe.args.clone(),
@@ -173,6 +339,9 @@ fn hash_runtimes(
         }
         field(hasher, output.stdout.as_bytes());
         field(hasher, output.stderr.as_bytes());
+        if let Ok(mut guard) = runtime_cache.entries.lock() {
+            guard.insert(cache_key, (output.stdout, output.stderr));
+        }
     }
     Ok(())
 }

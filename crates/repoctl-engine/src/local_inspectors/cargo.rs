@@ -1,8 +1,9 @@
 //! Bounded offline traversal of Cargo members and project-local path packages.
 
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeSet, HashSet, VecDeque},
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
@@ -11,8 +12,7 @@ use repoctl_core::{DiscoveredEdge, RepoctlError, WorkspaceInspectionInput};
 use toml_edit::{DocumentMut, Item};
 
 use super::{
-    append_path_edge, cargo_tables, inherited_cargo_dependency, manifest_error, parse_toml,
-    read_manifest,
+    CargoManifestCache, append_path_edge, cargo_tables, manifest_error, parse_toml, read_manifest,
 };
 
 mod ownership;
@@ -25,7 +25,8 @@ const MAX_ENTRIES: usize = 100_000;
 pub(super) fn inspect(
     input: &WorkspaceInspectionInput<'_>,
     manifest: &Path,
-    doc: &DocumentMut,
+    doc: &Arc<DocumentMut>,
+    cache: &mut CargoManifestCache,
 ) -> Result<Vec<DiscoveredEdge>, RepoctlError> {
     let mut edges = Vec::new();
     walk(
@@ -33,6 +34,7 @@ pub(super) fn inspect(
         manifest,
         doc,
         false,
+        cache,
         &mut |_, _| Ok(()),
         &mut |origin, local, name| append_path_edge(input, origin, local, name, &mut edges),
     )?;
@@ -42,7 +44,8 @@ pub(super) fn inspect(
 pub(super) fn requires_protoc(
     input: &WorkspaceInspectionInput<'_>,
     manifest: &Path,
-    doc: &DocumentMut,
+    doc: &Arc<DocumentMut>,
+    cache: &mut CargoManifestCache,
 ) -> Result<bool, RepoctlError> {
     let mut required = false;
     walk(
@@ -50,6 +53,7 @@ pub(super) fn requires_protoc(
         manifest,
         doc,
         true,
+        cache,
         &mut |path, document| {
             let text = document.to_string();
             required |= text.contains("prost-build")
@@ -91,8 +95,9 @@ struct TraversalScope<'a> {
 fn walk(
     input: &WorkspaceInspectionInput<'_>,
     manifest: &Path,
-    doc: &DocumentMut,
+    doc: &Arc<DocumentMut>,
     follow_external_paths: bool,
+    cache: &mut CargoManifestCache,
     on_manifest: &mut impl FnMut(&Path, &DocumentMut) -> Result<(), RepoctlError>,
     on_dependency: &mut impl FnMut(&Path, &str, &str) -> Result<(), RepoctlError>,
 ) -> Result<(), RepoctlError> {
@@ -111,20 +116,22 @@ fn walk(
         exclusions: None,
         inventory: None,
     };
-    let mut queue = VecDeque::from([(manifest.to_path_buf(), doc.clone())]);
+    let mut queue = VecDeque::from([(manifest.to_path_buf(), Arc::clone(doc))]);
+    let mut queued = HashSet::from([manifest.to_path_buf()]);
     for member in members(
         directory,
         manifest,
         doc,
         &excluded,
         input.root.absolute.as_std_path(),
+        cache,
     )? {
-        queue.push_back((
-            member.clone(),
-            required_manifest(&member, input.root.absolute.as_std_path())?,
-        ));
+        if queued.insert(member.clone()) {
+            let member_doc = required_manifest(&member, input.root.absolute.as_std_path(), cache)?;
+            queue.push_back((member, member_doc));
+        }
     }
-    let mut visited = BTreeSet::new();
+    let mut visited = HashSet::new();
     while let Some((path, document)) = queue.pop_front() {
         if !visited.insert(path.clone()) {
             continue;
@@ -140,14 +147,17 @@ fn walk(
             &path,
             &document,
             input.root.absolute.as_std_path(),
-            &mut |origin, local, name| {
+            cache,
+            &mut |origin, local, name, cache| {
                 on_dependency(origin, local, name)?;
                 enqueue_path_package(
                     origin,
                     local,
                     &scope,
                     input.root.absolute.as_std_path(),
+                    cache,
                     &visited,
+                    &mut queued,
                     &mut queue,
                 )
             },
@@ -160,18 +170,20 @@ fn visit_dependencies(
     path: &Path,
     document: &DocumentMut,
     repository: &Path,
-    visitor: &mut impl FnMut(&Path, &str, &str) -> Result<(), RepoctlError>,
+    cache: &mut CargoManifestCache,
+    visitor: &mut impl FnMut(&Path, &str, &str, &mut CargoManifestCache) -> Result<(), RepoctlError>,
 ) -> Result<(), RepoctlError> {
     cargo_tables(document, &mut |table| {
         for (name, item) in table.iter() {
             if let Some(local) = item.get("path").and_then(Item::as_str) {
                 validate_dependency_path(path, local)?;
-                visitor(path, local, name)?;
+                visitor(path, local, name, cache)?;
             } else if item.get("workspace").and_then(Item::as_bool) == Some(true)
-                && let Some((origin, local)) = inherited_cargo_dependency(path, name, repository)?
+                && let Some((origin, local)) =
+                    cache.inherited_cargo_dependency(path, name, repository)?
             {
                 validate_dependency_path(&origin, &local)?;
-                visitor(&origin, &local, name)?;
+                visitor(&origin, &local, name, cache)?;
             }
         }
         Ok(())
@@ -185,13 +197,16 @@ fn validate_dependency_path(manifest: &Path, local: &str) -> Result<(), RepoctlE
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn enqueue_path_package(
     origin: &Path,
     local: &str,
     scope: &TraversalScope<'_>,
     repository: &Path,
-    visited: &BTreeSet<PathBuf>,
-    queue: &mut VecDeque<(PathBuf, DocumentMut)>,
+    cache: &mut CargoManifestCache,
+    visited: &HashSet<PathBuf>,
+    queued: &mut HashSet<PathBuf>,
+    queue: &mut VecDeque<(PathBuf, Arc<DocumentMut>)>,
 ) -> Result<(), RepoctlError> {
     let Some(parent) = origin.parent() else {
         return Ok(());
@@ -214,7 +229,7 @@ fn enqueue_path_package(
     let manifest = candidate.join("Cargo.toml");
     if !excluded
         && !visited.contains(&manifest)
-        && !queue.iter().any(|(queued, _)| queued == &manifest)
+        && !queued.contains(&manifest)
         && manifest.is_file()
     {
         if scope
@@ -232,15 +247,21 @@ fn enqueue_path_package(
                 "Cargo workspace exceeds 4096 packages",
             ));
         }
-        queue.push_back((manifest.clone(), required_manifest(&manifest, repository)?));
+        let doc = required_manifest(&manifest, repository, cache)?;
+        queued.insert(manifest.clone());
+        queue.push_back((manifest, doc));
     }
     Ok(())
 }
 
-fn required_manifest(path: &Path, repository: &Path) -> Result<DocumentMut, RepoctlError> {
-    let text = read_manifest(path, repository)?
-        .ok_or_else(|| manifest_error(path, "Cargo member manifest is missing"))?;
-    parse_toml(&text, path)
+fn required_manifest(
+    path: &Path,
+    repository: &Path,
+    cache: &mut CargoManifestCache,
+) -> Result<Arc<DocumentMut>, RepoctlError> {
+    cache
+        .load(path, repository)?
+        .ok_or_else(|| manifest_error(path, "Cargo member manifest is missing"))
 }
 
 fn member_patterns<'a>(
@@ -295,6 +316,7 @@ fn members(
     doc: &DocumentMut,
     excluded: &GlobSet,
     repository: &Path,
+    cache: &mut CargoManifestCache,
 ) -> Result<BTreeSet<PathBuf>, RepoctlError> {
     let mut result = BTreeSet::new();
     let mut count = 0_usize;
@@ -304,7 +326,7 @@ fn members(
     }
     for pattern in patterns {
         result.extend(expand_member_pattern(
-            root, pattern, manifest, excluded, repository, &mut count,
+            root, pattern, manifest, excluded, repository, cache, &mut count,
         )?);
         if result.len() > MAX_MEMBERS {
             return Err(manifest_error(
@@ -322,6 +344,7 @@ fn expand_member_pattern(
     manifest: &Path,
     excluded: &GlobSet,
     repository: &Path,
+    cache: &mut CargoManifestCache,
     count: &mut usize,
 ) -> Result<BTreeSet<PathBuf>, RepoctlError> {
     let mut result = BTreeSet::new();
@@ -334,7 +357,7 @@ fn expand_member_pattern(
             return Ok(result);
         }
         let member = root.join(pattern).join("Cargo.toml");
-        required_manifest(&member, repository)?;
+        required_manifest(&member, repository, cache)?;
         result.insert(
             member
                 .canonicalize()
@@ -386,7 +409,7 @@ fn expand_member_pattern(
             && !excluded.is_match(directory.strip_prefix(root).unwrap_or(directory))
         {
             let member = directory.join("Cargo.toml");
-            required_manifest(&member, repository)?;
+            required_manifest(&member, repository, cache)?;
             result.insert(member);
             if result.len() > MAX_MEMBERS {
                 return Err(manifest_error(
