@@ -294,6 +294,59 @@ pub(crate) fn prune(
     })
 }
 
+/// Read-only probe result for a cached task command.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum ProbeOutcome {
+    /// Task does not enable local caching.
+    Uncacheable,
+    /// A prerequisite or earlier command in the task group lacks an artifact-aware fingerprint.
+    MissingPrerequisite,
+    /// Validated passing v2 cache entry matched the computed input key.
+    Hit {
+        cache_key: String,
+        output_fingerprint: Option<String>,
+    },
+    /// No valid passing v2 cache entry matched the computed input key.
+    Miss { cache_key: String },
+}
+
+pub(crate) fn probe(
+    runner: &Arc<dyn ProcessRunner>,
+    command: &ProcessCommand,
+    snapshot: &RepoSnapshot,
+    preceding_fingerprints: &[Option<String>],
+    runtime_cache: &RuntimeProbeCache,
+) -> Result<ProbeOutcome, RepoctlError> {
+    if !command.execution.cache.enabled {
+        return Ok(ProbeOutcome::Uncacheable);
+    }
+    validate_outputs(command, snapshot)?;
+    if command.prerequisite_fingerprints.len() != command.prerequisites.len()
+        || preceding_fingerprints.iter().any(Option::is_none)
+    {
+        return Ok(ProbeOutcome::MissingPrerequisite);
+    }
+    let key = fingerprint(
+        runner,
+        command,
+        snapshot,
+        preceding_fingerprints,
+        runtime_cache,
+    )?;
+    let root = snapshot.root.absolute.as_std_path();
+    let dir = root.join(".repoctl/cache/tasks");
+    safe_path(root, &dir)?;
+    let path = dir.join(format!("{key}.json"));
+    safe_path(root, &path)?;
+    if let Some(entry) = read_entry(root, &path, &key, command) {
+        return Ok(ProbeOutcome::Hit {
+            cache_key: key,
+            output_fingerprint: entry.output.fingerprint,
+        });
+    }
+    Ok(ProbeOutcome::Miss { cache_key: key })
+}
+
 pub(super) fn run(
     runner: &Arc<dyn ProcessRunner>,
     command: &ProcessCommand,

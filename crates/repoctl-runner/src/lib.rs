@@ -24,7 +24,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use affected::{WorkspaceAttribution, compute_affected};
@@ -43,13 +43,14 @@ use repoctl_core::{
     PrSummaryRequest, ProbeSpec, ProcessCommand, ProcessRunner, ProjectManifest, ProjectName,
     ProtoFacadeReport, ProtoFacadeRequest, ProtoOperation, ProviderCapabilityReport,
     ProviderCapabilityRequest, RepoRelativePath, RepoSnapshot, RepoctlError, SessionEntry,
-    SessionJournal, TaskCommandOutput, TaskExecutionOptions, TaskName, TaskRunPlan, TaskRunReport,
-    TaskRunRequest, Toolchain, ToolchainAdapter, ToolchainEnvironmentInput,
+    SessionJournal, Severity, TaskCommandOutput, TaskExecutionOptions, TaskName, TaskRunPlan,
+    TaskRunReport, TaskRunRequest, Toolchain, ToolchainAdapter, ToolchainEnvironmentInput,
+    VerifyReport, VerifyRequest, VerifyTaskResult, VerifyTaskStatus,
 };
 use repoctl_engine::RepoctlEngine;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
-use tasks::run_process_commands;
+use tasks::{probe_process_commands, run_process_commands};
 
 /// Provides changed files for a git range.
 pub trait GitProvider: Send + Sync {
@@ -345,6 +346,262 @@ impl RunnerService {
                 repo: request.repo.clone(),
             })?;
         cache::prune(snapshot.root.absolute.as_std_path(), request)
+    }
+
+    /// Verifies that every required affected (or explicitly targeted) task passes for the
+    /// current input fingerprint, either by validating existing v2 cache proofs (`check_only`)
+    /// or by reusing cached passes and executing missing/stale tasks.
+    pub fn verify(&self, request: &VerifyRequest) -> Result<VerifyReport, RepoctlError> {
+        let started = Instant::now();
+        let snapshot = Arc::new(self.engine.discovery().discover(
+            &repoctl_core::DiscoverRequest {
+                repo: request.repo.clone(),
+            },
+        )?);
+        let scoped = Self::new_with_adapters(
+            RepoctlEngine::from_snapshot(Arc::clone(&snapshot)),
+            Arc::clone(&self.git),
+            Arc::clone(&self.process_runner),
+            self.toolchain_adapters.clone(),
+        );
+
+        let tasks = if request.tasks.is_empty() {
+            ["check", "test"]
+                .into_iter()
+                .filter_map(|name| TaskName::new(name).ok())
+                .collect::<Vec<_>>()
+        } else {
+            request.tasks.clone()
+        };
+
+        let mut diagnostics = Vec::new();
+        let affected_projects = if !request.projects.is_empty() {
+            for project in &request.projects {
+                if snapshot.project(project).is_none() {
+                    diagnostics.push(
+                        Diagnostic::error(
+                            "verify.project_not_found",
+                            format!("requested project `{project}` was not found"),
+                        )
+                        .with_project(project.as_str()),
+                    );
+                }
+            }
+            request.projects.clone()
+        } else {
+            let affected = scoped.affected(&AffectedRequest {
+                repo: request.repo.clone(),
+                base: request.base.clone(),
+                head: request.head.clone(),
+                changed_files: request.changed_files.clone(),
+                tasks: tasks.clone(),
+            })?;
+            diagnostics.extend(affected.diagnostics);
+            affected
+                .directly_affected
+                .into_iter()
+                .chain(affected.transitively_affected)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+
+        if diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
+        {
+            return Ok(VerifyReport {
+                verified: false,
+                check_only: request.check_only,
+                affected_projects,
+                results: Vec::new(),
+                diagnostics,
+                duration_millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            });
+        }
+
+        let task_request = TaskRunRequest {
+            no_cache: false,
+            repo: request.repo.clone(),
+            tasks,
+            projects: request.projects.clone(),
+            workspaces: Vec::new(),
+            affected: request.projects.is_empty(),
+            changed_files: request.changed_files.clone(),
+            base: request.base.clone(),
+            head: request.head.clone(),
+            concurrency: request.concurrency,
+            dry_run: false,
+            fail_fast: request.fail_fast,
+        };
+
+        let mut results = Vec::new();
+        if request.check_only {
+            let plan = scoped.plan_tasks(&task_request)?;
+            for (command, outcome) in
+                probe_process_commands(&self.process_runner, &plan.commands, &snapshot)?
+            {
+                let (Some(project), Some(workspace), Some(task)) =
+                    (command.project, command.workspace, command.task)
+                else {
+                    continue;
+                };
+                match outcome {
+                    cache::ProbeOutcome::Hit { cache_key, .. } => {
+                        results.push(VerifyTaskResult {
+                            project,
+                            workspace,
+                            task,
+                            status: VerifyTaskStatus::CachedPass,
+                            cache_key: Some(cache_key),
+                            duration_millis: None,
+                            message: None,
+                        });
+                    }
+                    cache::ProbeOutcome::Miss { cache_key } => {
+                        let help = format!(
+                            "run `repoctl verify --project {project}` or `repoctl run {task} \
+                             --project {project}`"
+                        );
+                        diagnostics.push(
+                            Diagnostic::error(
+                                "verify.cache_miss",
+                                format!(
+                                    "task `{project}:{workspace}:{task}` has no passing cache \
+                                     entry for the current inputs"
+                                ),
+                            )
+                            .with_project(project.as_str())
+                            .with_workspace(workspace.as_str())
+                            .with_help(help.clone()),
+                        );
+                        results.push(VerifyTaskResult {
+                            project,
+                            workspace,
+                            task,
+                            status: VerifyTaskStatus::MissingCache,
+                            cache_key: Some(cache_key),
+                            duration_millis: None,
+                            message: Some(help),
+                        });
+                    }
+                    cache::ProbeOutcome::MissingPrerequisite => {
+                        let help = format!(
+                            "run `repoctl verify --project {project}` to populate prerequisite \
+                             cache proofs"
+                        );
+                        diagnostics.push(
+                            Diagnostic::error(
+                                "verify.prerequisite_unverified",
+                                format!(
+                                    "task `{project}:{workspace}:{task}` cannot be verified \
+                                     because a prerequisite task has no passing cache proof"
+                                ),
+                            )
+                            .with_project(project.as_str())
+                            .with_workspace(workspace.as_str())
+                            .with_help(help.clone()),
+                        );
+                        results.push(VerifyTaskResult {
+                            project,
+                            workspace,
+                            task,
+                            status: VerifyTaskStatus::MissingCache,
+                            cache_key: None,
+                            duration_millis: None,
+                            message: Some(help),
+                        });
+                    }
+                    cache::ProbeOutcome::Uncacheable => {
+                        let help = "enable `cache.enabled: true` on this task or run `repoctl \
+                                    verify` without `--check-only`"
+                            .to_string();
+                        diagnostics.push(
+                            Diagnostic::error(
+                                "verify.uncacheable",
+                                format!(
+                                    "task `{project}:{workspace}:{task}` does not enable local \
+                                     caching and cannot be proved under --check-only"
+                                ),
+                            )
+                            .with_project(project.as_str())
+                            .with_workspace(workspace.as_str())
+                            .with_help(help.clone()),
+                        );
+                        results.push(VerifyTaskResult {
+                            project,
+                            workspace,
+                            task,
+                            status: VerifyTaskStatus::Uncacheable,
+                            cache_key: None,
+                            duration_millis: None,
+                            message: Some(help),
+                        });
+                    }
+                }
+            }
+        } else {
+            let run_report = scoped.run_tasks(&task_request)?;
+            diagnostics.extend(run_report.diagnostics);
+            for item in run_report.outputs {
+                let (status, message) = if item.output.status == 0 {
+                    (
+                        if item.output.cached {
+                            VerifyTaskStatus::CachedPass
+                        } else {
+                            VerifyTaskStatus::ExecutedPass
+                        },
+                        None,
+                    )
+                } else if item.output.status == 125 && item.output.stderr.starts_with("skipped:") {
+                    (
+                        VerifyTaskStatus::Skipped,
+                        Some(item.output.stderr.trim().to_string()),
+                    )
+                } else {
+                    let snippet = item
+                        .output
+                        .stderr
+                        .lines()
+                        .next()
+                        .filter(|line| !line.trim().is_empty())
+                        .map_or_else(
+                            || format!("exited with status {}", item.output.status),
+                            |line| format!("status {}: {}", item.output.status, line.trim()),
+                        );
+                    (VerifyTaskStatus::Failed, Some(snippet))
+                };
+                results.push(VerifyTaskResult {
+                    project: item.project,
+                    workspace: item.workspace,
+                    task: item.task,
+                    status,
+                    cache_key: item.output.fingerprint,
+                    duration_millis: item.output.duration_millis,
+                    message,
+                });
+            }
+        }
+
+        let has_errors = diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error);
+        let verified = !has_errors
+            && results.iter().all(|result| {
+                matches!(
+                    result.status,
+                    VerifyTaskStatus::CachedPass | VerifyTaskStatus::ExecutedPass
+                )
+            });
+
+        Ok(VerifyReport {
+            verified,
+            check_only: request.check_only,
+            affected_projects,
+            results,
+            diagnostics,
+            duration_millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        })
     }
 
     /// Runs selected tasks.

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use repoctl_core::{
-    AffectedReason, AffectedReport, Diagnostic, EdgeKind, ProjectManifest, ProjectName,
+    AffectedReason, AffectedReport, Diagnostic, EdgeKind, PolicyMode, ProjectManifest, ProjectName,
     RepoRelativePath, RepoSnapshot, TaskName,
 };
 
@@ -76,10 +76,24 @@ pub(super) fn compute_affected(
             }
         }
         if !owned {
-            diagnostics.push(Diagnostic::warning(
-                "affected.unowned_file",
-                format!("changed file `{changed_file}` has no declared owner"),
-            ));
+            match snapshot.repo_manifest.policies.unowned_files {
+                PolicyMode::Allow => {}
+                PolicyMode::Warn => diagnostics.push(Diagnostic::warning(
+                    "affected.unowned_file",
+                    format!("changed file `{changed_file}` has no declared owner"),
+                )),
+                PolicyMode::Deny => diagnostics.push(
+                    Diagnostic::error(
+                        "affected.unowned_file",
+                        format!("changed file `{changed_file}` has no declared owner"),
+                    )
+                    .with_path(changed_file.as_str())
+                    .with_help(
+                        "move the file inside a project directory or register an owning project \
+                         manifest",
+                    ),
+                ),
+            }
         }
     }
     propagate_reverse_dependencies(snapshot, &direct, &mut transitive, &mut reasons);
