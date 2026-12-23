@@ -1,6 +1,9 @@
 //! Repository graph construction.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 use repoctl_core::{
     DependencySurface, DependencyTarget, EdgeKind, GraphBuildInput, GraphBuilder, GraphEdge,
@@ -45,44 +48,53 @@ impl DefaultGraphBuilder {
 impl GraphBuilder for DefaultGraphBuilder {
     fn build(&self, input: GraphBuildInput) -> Result<RepoGraph, RepoctlError> {
         let mut graph = RepoGraph::default();
+        let mut seen_nodes = HashSet::new();
         let by_name = input
             .projects
             .iter()
             .map(|project| (project.name.clone(), project))
             .collect::<BTreeMap<_, _>>();
         for project in &input.projects {
-            graph.add_node(GraphNode {
-                id: project.node_id(),
-                kind: GraphNodeKind::Project,
-                label: project.name.to_string(),
-                project: Some(project.name.clone()),
-                workspace: None,
-            });
+            push_node(
+                &mut graph,
+                &mut seen_nodes,
+                GraphNode {
+                    id: project.node_id(),
+                    kind: GraphNodeKind::Project,
+                    label: project.name.to_string(),
+                    project: Some(project.name.clone()),
+                    workspace: None,
+                },
+            );
             for workspace in &project.workspaces {
                 let workspace_node = format!("workspace:{}:{}", project.name, workspace.name);
-                graph.add_node(GraphNode {
-                    id: workspace_node.clone(),
-                    kind: GraphNodeKind::Workspace,
-                    label: workspace.name.to_string(),
-                    project: Some(project.name.clone()),
-                    workspace: Some(workspace.name.clone()),
-                });
-                graph.add_edge(GraphEdge {
+                push_node(
+                    &mut graph,
+                    &mut seen_nodes,
+                    GraphNode {
+                        id: workspace_node.clone(),
+                        kind: GraphNodeKind::Workspace,
+                        label: workspace.name.to_string(),
+                        project: Some(project.name.clone()),
+                        workspace: Some(workspace.name.clone()),
+                    },
+                );
+                graph.edges.push(GraphEdge {
                     from: project.node_id(),
                     to: workspace_node,
                     kind: EdgeKind::ContainsWorkspace,
                     evidence: Some(workspace.manifest.to_string()),
                 });
             }
-            add_proto_edges(&mut graph, project);
-            add_iac_edges(&mut graph, project);
+            add_proto_edges(&mut graph, &mut seen_nodes, project);
+            add_iac_edges(&mut graph, &mut seen_nodes, project);
         }
         for project in &input.projects {
             for dependency in &project.depends_on {
                 match &dependency.target {
                     DependencyTarget::Project(target_name) => {
                         if let Some(target) = by_name.get(target_name) {
-                            graph.add_edge(GraphEdge {
+                            graph.edges.push(GraphEdge {
                                 from: project.node_id(),
                                 to: target.node_id(),
                                 kind: classify_declared_dependency(
@@ -96,14 +108,18 @@ impl GraphBuilder for DefaultGraphBuilder {
                     }
                     DependencyTarget::ProtoPackage(package) => {
                         let node_id = format!("proto:{package}");
-                        graph.add_node(GraphNode {
-                            id: node_id.clone(),
-                            kind: GraphNodeKind::ProtoPackage,
-                            label: package.to_string(),
-                            project: None,
-                            workspace: None,
-                        });
-                        graph.add_edge(GraphEdge {
+                        push_node(
+                            &mut graph,
+                            &mut seen_nodes,
+                            GraphNode {
+                                id: node_id.clone(),
+                                kind: GraphNodeKind::ProtoPackage,
+                                label: package.to_string(),
+                                project: None,
+                                workspace: None,
+                            },
+                        );
+                        graph.edges.push(GraphEdge {
                             from: project.node_id(),
                             to: node_id,
                             kind: EdgeKind::ConsumesProto,
@@ -115,7 +131,9 @@ impl GraphBuilder for DefaultGraphBuilder {
         }
         for inspector in &self.inspectors {
             for discovered in inspector.inspect_all(&input)? {
-                graph.add_edge(repoctl_core::discovered_to_graph_edge(&discovered));
+                graph
+                    .edges
+                    .push(repoctl_core::discovered_to_graph_edge(&discovered));
             }
         }
         graph.nodes.sort_by(|left, right| left.id.cmp(&right.id));
@@ -127,21 +145,36 @@ impl GraphBuilder for DefaultGraphBuilder {
                 &right.evidence,
             ))
         });
+        graph.edges.dedup();
         Ok(graph)
     }
 }
 
-fn add_proto_edges(graph: &mut RepoGraph, project: &repoctl_core::ProjectManifest) {
+fn push_node(graph: &mut RepoGraph, seen: &mut HashSet<String>, node: GraphNode) {
+    if seen.insert(node.id.clone()) {
+        graph.nodes.push(node);
+    }
+}
+
+fn add_proto_edges(
+    graph: &mut RepoGraph,
+    seen: &mut HashSet<String>,
+    project: &repoctl_core::ProjectManifest,
+) {
     for pattern in &project.protos.owns {
         let node_id = format!("proto:{}", pattern.as_str());
-        graph.add_node(GraphNode {
-            id: node_id.clone(),
-            kind: GraphNodeKind::ProtoPackage,
-            label: pattern.to_string(),
-            project: None,
-            workspace: None,
-        });
-        graph.add_edge(GraphEdge {
+        push_node(
+            graph,
+            seen,
+            GraphNode {
+                id: node_id.clone(),
+                kind: GraphNodeKind::ProtoPackage,
+                label: pattern.to_string(),
+                project: None,
+                workspace: None,
+            },
+        );
+        graph.edges.push(GraphEdge {
             from: project.node_id(),
             to: node_id,
             kind: EdgeKind::OwnsProto,
@@ -150,14 +183,18 @@ fn add_proto_edges(graph: &mut RepoGraph, project: &repoctl_core::ProjectManifes
     }
     for pattern in &project.protos.consumes {
         let node_id = format!("proto:{}", pattern.as_str());
-        graph.add_node(GraphNode {
-            id: node_id.clone(),
-            kind: GraphNodeKind::ProtoPackage,
-            label: pattern.to_string(),
-            project: None,
-            workspace: None,
-        });
-        graph.add_edge(GraphEdge {
+        push_node(
+            graph,
+            seen,
+            GraphNode {
+                id: node_id.clone(),
+                kind: GraphNodeKind::ProtoPackage,
+                label: pattern.to_string(),
+                project: None,
+                workspace: None,
+            },
+        );
+        graph.edges.push(GraphEdge {
             from: project.node_id(),
             to: node_id,
             kind: EdgeKind::ConsumesProto,
@@ -166,34 +203,43 @@ fn add_proto_edges(graph: &mut RepoGraph, project: &repoctl_core::ProjectManifes
     }
 }
 
-fn add_iac_edges(graph: &mut RepoGraph, project: &repoctl_core::ProjectManifest) {
+fn add_iac_edges(
+    graph: &mut RepoGraph,
+    seen: &mut HashSet<String>,
+    project: &repoctl_core::ProjectManifest,
+) {
     let Some(iac) = &project.iac else {
         return;
     };
     if iac.stacks.is_empty() {
-        add_iac_target(graph, project, "default", &iac.root);
+        add_iac_target(graph, seen, project, "default", &iac.root);
         return;
     }
     for stack in &iac.stacks {
-        add_iac_target(graph, project, stack, &iac.root);
+        add_iac_target(graph, seen, project, stack, &iac.root);
     }
 }
 
 fn add_iac_target(
     graph: &mut RepoGraph,
+    seen: &mut HashSet<String>,
     project: &repoctl_core::ProjectManifest,
     stack: &str,
     root: &repoctl_core::ProjectRelativePath,
 ) {
     let node_id = format!("iac:{}:{stack}", project.name);
-    graph.add_node(GraphNode {
-        id: node_id.clone(),
-        kind: GraphNodeKind::IacTarget,
-        label: stack.to_string(),
-        project: Some(project.name.clone()),
-        workspace: None,
-    });
-    graph.add_edge(GraphEdge {
+    push_node(
+        graph,
+        seen,
+        GraphNode {
+            id: node_id.clone(),
+            kind: GraphNodeKind::IacTarget,
+            label: stack.to_string(),
+            project: Some(project.name.clone()),
+            workspace: None,
+        },
+    );
+    graph.edges.push(GraphEdge {
         from: project.node_id(),
         to: node_id,
         kind: EdgeKind::OwnsIac,

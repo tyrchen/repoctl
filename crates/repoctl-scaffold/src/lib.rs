@@ -17,7 +17,7 @@
 use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
 
 use camino::Utf8PathBuf;
-use minijinja::Environment;
+use minijinja::{Environment, value::Serde};
 use repoctl_core::{
     AgentInstructions, Diagnostic, FileOperation, IacProvider, InitPlan, InitRequest,
     NewProjectRequest, OwnerHandle, ProjectKind, RenderPlan, RenderRequest, RenderedTemplate,
@@ -36,7 +36,6 @@ const BLOCK_END: &str = "<!-- repoctl:end -->";
 #[derive(Clone, Copy, Debug)]
 enum AgentSurface {
     Codex,
-    Claude,
     /// Every harness reads the skill: it names none.
     Neutral,
 }
@@ -45,7 +44,6 @@ impl AgentSurface {
     fn product_name(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
-            Self::Claude => "Claude",
             Self::Neutral => "coding agents",
         }
     }
@@ -53,7 +51,6 @@ impl AgentSurface {
     fn of(audience: SkillAudience) -> Self {
         match audience {
             SkillAudience::Codex => Self::Codex,
-            SkillAudience::Claude => Self::Claude,
             SkillAudience::Any => Self::Neutral,
         }
     }
@@ -82,7 +79,6 @@ impl ScaffoldService {
         for directory in [
             ".repoctl",
             ".agents/skills",
-            ".claude/skills",
             ".github/workflows",
             "protos",
             "apps",
@@ -102,10 +98,6 @@ impl ScaffoldService {
         operations.push(file_operation(
             "AGENTS.md",
             root_agents(&request.name.to_string(), AgentSurface::Codex),
-        )?);
-        operations.push(file_operation(
-            "CLAUDE.md",
-            root_agents(&request.name.to_string(), AgentSurface::Claude),
         )?);
         operations.push(file_operation(
             "README.md",
@@ -213,12 +205,8 @@ impl ScaffoldService {
             }
         };
         if !repo_agent_instructions(&root)?.scaffolds_project_files() {
-            let instruction_files = project_instruction_files(request);
-            operations.retain(|operation| {
-                !instruction_files
-                    .iter()
-                    .any(|path| path == operation.path.as_str())
-            });
+            let instruction_file = project_instruction_file(request);
+            operations.retain(|operation| operation.path.as_str() != instruction_file);
         }
         let mut diagnostics = apply_operations(&root, &operations, request.dry_run)?;
         if cargo.hakari
@@ -998,7 +986,7 @@ impl MiniJinjaTemplateEngine {
                 format!("template `{name}` is invalid: {error}"),
             ))
         })?;
-        template.render(context).map_err(|error| {
+        template.render(Serde(context)).map_err(|error| {
             RepoctlError::diagnostic(Diagnostic::error(
                 "template.render_failed",
                 format!("template `{name}` render failed: {error}"),
@@ -1253,7 +1241,7 @@ fn apply_operations(
 }
 
 fn is_repoctl_owned_skill_path(path: &str) -> bool {
-    path.starts_with(".agents/skills/") || path.starts_with(".claude/skills/")
+    path.starts_with(".agents/skills/")
 }
 
 fn compact_line_diff(current: &str, expected: &str) -> String {
@@ -1340,8 +1328,7 @@ impl SkillSettings {
     }
 }
 
-/// The skill roots of a repo without `repo.yaml` settings: `.agents/skills` for Codex and
-/// `.claude/skills` for Claude.
+/// The skill roots of a repo without `repo.yaml` settings: `.agents/skills`.
 fn default_skill_roots() -> Vec<SkillRoot> {
     // Both paths are constant and valid, so the parse of an empty manifest cannot fail.
     YamlManifestParser::repo_skill_roots(b"{}").unwrap_or_default()
@@ -1420,8 +1407,8 @@ fn skill_specs(surface: AgentSurface, settings: &SkillSettings) -> Vec<Generated
     specs
 }
 
-/// How the skill bodies name the per-harness skill roots; a neutral skill names its own roots.
-const HARNESS_SKILL_ROOT_MENTIONS: &str = "`.agents/skills/`, `.claude/skills/`";
+/// How the skill bodies name the default skill root; a neutral skill names its own roots.
+const HARNESS_SKILL_ROOT_MENTIONS: &str = "`.agents/skills/`";
 
 fn base_skill_specs(surface: AgentSurface, settings: &SkillSettings) -> Vec<GeneratedSkill> {
     let protos = settings.protos;
@@ -1481,13 +1468,6 @@ fn base_skill_specs(surface: AgentSurface, settings: &SkillSettings) -> Vec<Gene
 }
 
 fn skill_content(name: &str, description: &str, body: &str, surface: AgentSurface) -> String {
-    let rendered_body = match surface {
-        AgentSurface::Codex => body
-            .replace("CLAUDE.md", "AGENTS.md")
-            .replace("Claude", "Codex")
-            .replace("claude", "codex"),
-        AgentSurface::Claude | AgentSurface::Neutral => body.to_string(),
-    };
     format!(
         r#"---
 name: "{name}"
@@ -1500,7 +1480,7 @@ This skill records repository policy for {product}. Use repoctl as the authority
 ownership, affected analysis, task routing, and final hand-off verification, but keep repoctl out of
 the inner coding loop unless the graph or boundaries are changing.
 
-{rendered_body}
+{body}
 "#,
         product = surface.product_name(),
     )
@@ -1670,7 +1650,7 @@ fn boundary_skill(surface: AgentSurface, protos: bool) -> String {
    - `foundations/<name>/` - platform service plus public clients.
    - `protos/` - source contracts owned by declared packages.
    - `core-infra/` - shared infrastructure.
-   - `.agents/skills/`, `.claude/skills/`, `templates/`, `.github/` - repo-wide policy or tooling.
+   - `.agents/skills/`, `templates/`, `.github/` - repo-wide policy or tooling.
 
 2. **Read the nearest manifest when ownership is unclear**:
 
@@ -1857,7 +1837,7 @@ fn drop_project_instruction_lines(body: &str, instructions: AgentInstructions) -
     }
     let mut kept = body
         .lines()
-        .filter(|line| !line.contains("`AGENTS.md` / `CLAUDE.md`"))
+        .filter(|line| !line.contains("`AGENTS.md`:"))
         .map(|line| {
             line.replace(
                 "Project docs and agent instructions point",
@@ -1904,7 +1884,7 @@ contract or platform runtime, prefer a foundation service.
 
    - `project.yaml`: name, kind, owners, workspaces, tasks, proto ownership, IaC, deploy roots.
    - `README.md`: local commands and boundary notes.
-   - `AGENTS.md` / `CLAUDE.md`: project-local edit constraints.
+   - `AGENTS.md`: project-local edit constraints.
    - source files: runnable starter code and tests, not placeholders.
 
 3. **Make the generated project immediately useful**:
@@ -2001,7 +1981,7 @@ Summaries come after findings. Do not approve a risky diff just because the chan
 
 5. **Inspect risky paths**:
 
-   - `repo.yaml`, `.github/`, `templates/`, `.agents/skills/`, `.claude/skills/` affect the repo.
+   - `repo.yaml`, `.github/`, `templates/`, `.agents/skills/` affect the repo.
    - `protos/` can break consumers even when source compiles.
    - `generated/` or `gen/` should usually be regenerated, not manually patched.
    - `deploy/prod/`, `iac/stacks/prod/`, and shared `core-infra/` need owner review.
@@ -2074,7 +2054,6 @@ iac:
 
 ai:
   agent_skills_root: .agents/skills
-  claude_skills_root: .claude/skills
   context_output: target/repoctl/context-packs
 
 policies:
@@ -2538,12 +2517,9 @@ fn replace_or_append_block(current: &str, block: &str) -> String {
     }
 }
 
-/// The per-project instruction files `project_base_operations` writes.
-fn project_instruction_files(request: &NewProjectRequest) -> [String; 2] {
-    [
-        format!("{}/AGENTS.md", request.path),
-        format!("{}/CLAUDE.md", request.path),
-    ]
+/// The per-project instruction file `project_base_operations` writes.
+fn project_instruction_file(request: &NewProjectRequest) -> String {
+    format!("{}/AGENTS.md", request.path)
 }
 
 fn project_base_operations(
@@ -2551,7 +2527,7 @@ fn project_base_operations(
     slug: &str,
     manifest: String,
 ) -> Result<Vec<FileOperation>, RepoctlError> {
-    let [agents, claude] = project_instruction_files(request);
+    let agents = project_instruction_file(request);
     Ok(vec![
         directory_operation(request.path.as_str())?,
         file_operation(&format!("{}/project.yaml", request.path), manifest)?,
@@ -2560,10 +2536,6 @@ fn project_base_operations(
             project_readme(request, slug),
         )?,
         block_operation(&agents, &project_agents(request, slug, AgentSurface::Codex))?,
-        block_operation(
-            &claude,
-            &project_agents(request, slug, AgentSurface::Claude),
-        )?,
         file_operation(
             &format!("{}/deploy/README.md", request.path),
             deploy_readme(slug),
@@ -3273,12 +3245,11 @@ mod tests {
 
     #[test]
     fn test_should_omit_project_instruction_files_from_skills_when_clade_renders_them() {
-        let files = app_creation_skill(AgentSurface::Claude, AgentInstructions::Files);
-        let clade = app_creation_skill(AgentSurface::Claude, AgentInstructions::Clade);
-        assert!(files.contains("`AGENTS.md` / `CLAUDE.md`: project-local edit constraints."));
+        let files = app_creation_skill(AgentSurface::Codex, AgentInstructions::Files);
+        let clade = app_creation_skill(AgentSurface::Codex, AgentInstructions::Clade);
+        assert!(files.contains("`AGENTS.md`: project-local edit constraints."));
         assert!(files.contains("Project docs and agent instructions point"));
         assert!(!clade.contains("AGENTS.md"));
-        assert!(!clade.contains("CLAUDE.md"));
         assert!(clade.contains("Project docs point to the correct project name and path."));
         assert!(clade.contains("`project.yaml`: name, kind, owners"));
     }
@@ -3309,11 +3280,11 @@ mod tests {
         assert!(temp.path().join("tools/linter/project.yaml").is_file());
         assert!(temp.path().join("tools/linter/README.md").is_file());
         assert!(!temp.path().join("tools/linter/AGENTS.md").exists());
-        assert!(!temp.path().join("tools/linter/CLAUDE.md").exists());
-        assert!(plan.operations.iter().all(|operation| {
-            !operation.path.as_str().ends_with("AGENTS.md")
-                && !operation.path.as_str().ends_with("CLAUDE.md")
-        }));
+        assert!(
+            plan.operations
+                .iter()
+                .all(|operation| { !operation.path.as_str().ends_with("AGENTS.md") })
+        );
     }
 
     #[test]
@@ -3339,7 +3310,7 @@ mod tests {
             };
             service.skills(&request).expect("sync");
             let skill =
-                fs::read_to_string(temp.path().join(".claude/skills/proto-change/SKILL.md"))
+                fs::read_to_string(temp.path().join(".agents/skills/proto-change/SKILL.md"))
                     .expect("skill");
             assert_eq!(skill.contains("`protos/`"), expect_protos);
         }
@@ -3369,7 +3340,7 @@ mod tests {
                 .any(|op| op.path.as_str() == ".gitignore")
         );
         assert!(temp.path().join("AGENTS.md").is_file());
-        assert!(temp.path().join("CLAUDE.md").is_file());
+        assert!(!temp.path().join("CLAUDE.md").exists());
         assert!(temp.path().join("README.md").is_file());
         assert!(temp.path().join("LICENSE.md").is_file());
         assert!(temp.path().join("Makefile").is_file());
@@ -3383,16 +3354,7 @@ mod tests {
                 .join(".agents/skills/repoctl/agents/openai.yaml")
                 .is_file()
         );
-        assert!(
-            temp.path()
-                .join(".claude/skills/pr-review/SKILL.md")
-                .is_file()
-        );
-        assert!(
-            temp.path()
-                .join(".claude/skills/pr-review/agents/openai.yaml")
-                .is_file()
-        );
+        assert!(!temp.path().join(".claude/skills").exists());
         assert!(temp.path().join("apps").is_dir());
         let repo_manifest = fs::read_to_string(temp.path().join("repo.yaml")).expect("repo");
         assert!(repo_manifest.contains("agent_skills_root: .agents/skills"));
@@ -3455,7 +3417,7 @@ mod tests {
                 .join(".agents/skills/monorepo-boundaries/SKILL.md"),
         )
         .expect("boundary skill");
-        assert!(boundary.contains(".codex/skills"));
+        assert!(boundary.contains("`.agents/skills/`"));
         assert!(!boundary.contains(".claude/skills"));
         let config = fs::read_to_string(
             temp.path()
@@ -3630,7 +3592,8 @@ mod tests {
         assert!(temp.path().join("apps/catalog/project.yaml").is_file());
         assert!(temp.path().join("apps/catalog/api/Cargo.toml").is_file());
         assert!(temp.path().join("apps/catalog/web/package.json").is_file());
-        assert!(temp.path().join("apps/catalog/CLAUDE.md").is_file());
+        assert!(temp.path().join("apps/catalog/AGENTS.md").is_file());
+        assert!(!temp.path().join("apps/catalog/CLAUDE.md").exists());
         assert!(temp.path().join("apps/catalog/web/src/index.ts").is_file());
         let rust =
             fs::read_to_string(temp.path().join("apps/catalog/api/src/lib.rs")).expect("rust app");

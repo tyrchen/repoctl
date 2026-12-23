@@ -64,7 +64,7 @@ Summaries come after findings. Do not approve a risky diff just because the chan
 
 5. **Inspect risky paths**:
 
-   - `repo.yaml`, `.github/`, `templates/`, `.agents/skills/`, `.codex/skills/` affect the repo.
+   - `repo.yaml`, `.github/`, `templates/`, `.agents/skills/` affect the repo.
    - `protos/` can break consumers even when source compiles.
    - `generated/` or `gen/` should usually be regenerated, not manually patched.
    - `deploy/prod/`, `iac/stacks/prod/`, and shared `core-infra/` need owner review.

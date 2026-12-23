@@ -3,11 +3,18 @@
 // These calls are not used from async request handlers, so blocking std fs is explicit here.
 #![allow(clippy::disallowed_methods)]
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use cargo_metadata::MetadataCommand;
-use ignore::{DirEntry, WalkBuilder};
+use ignore::{DirEntry, WalkBuilder, WalkState};
 use repoctl_core::{
     DependencySurface, DiscoveredEdge, EdgeKind, ProjectKind, RepoFileSystem, RepoLocator,
     RepoRelativePath, RepoRoot, RepoctlError, WalkRequest, WorkspaceInspectionInput,
@@ -113,6 +120,106 @@ impl RepoFileSystem for LocalRepoFileSystem {
                 }
             }
         }
+        files.sort();
+        files.dedup();
+        Ok(files)
+    }
+
+    fn walk_named(
+        &self,
+        root: &RepoRoot,
+        file_name: &str,
+        request: &WalkRequest,
+    ) -> Result<Vec<RepoRelativePath>, RepoctlError> {
+        let files = Mutex::new(Vec::new());
+        let first_error = Mutex::new(None::<RepoctlError>);
+        let count = AtomicUsize::new(0);
+        let limit_exceeded = AtomicBool::new(false);
+        let max_files = request.max_files;
+
+        for prefix in &request.roots {
+            let start = root.join(prefix);
+            if !start.exists() {
+                continue;
+            }
+            let mut builder = WalkBuilder::new(start.as_std_path());
+            builder
+                .hidden(false)
+                .parents(true)
+                .git_ignore(true)
+                .git_exclude(true)
+                .git_global(true)
+                .filter_entry(|entry| !is_heavy_discovery_entry(entry));
+            builder.build_parallel().run(|| {
+                let files = &files;
+                let first_error = &first_error;
+                let count = &count;
+                let limit_exceeded = &limit_exceeded;
+                Box::new(move |entry| {
+                    if limit_exceeded.load(Ordering::Relaxed) {
+                        return WalkState::Quit;
+                    }
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(error) => {
+                            if let Ok(mut guard) = first_error.lock()
+                                && guard.is_none()
+                            {
+                                *guard = Some(RepoctlError::Environment(format!(
+                                    "failed to walk repository: {error}"
+                                )));
+                            }
+                            return WalkState::Quit;
+                        }
+                    };
+                    if !entry
+                        .file_type()
+                        .is_some_and(|file_type| file_type.is_file())
+                    {
+                        return WalkState::Continue;
+                    }
+                    if entry.file_name().to_str() != Some(file_name) {
+                        return WalkState::Continue;
+                    }
+                    let relative = match strip_repo_prefix(&root.absolute, entry.path()) {
+                        Ok(relative) => relative,
+                        Err(error) => {
+                            if let Ok(mut guard) = first_error.lock()
+                                && guard.is_none()
+                            {
+                                *guard = Some(error);
+                            }
+                            return WalkState::Quit;
+                        }
+                    };
+                    if is_excluded_path(&relative) {
+                        return WalkState::Continue;
+                    }
+                    if count.fetch_add(1, Ordering::Relaxed) >= max_files {
+                        limit_exceeded.store(true, Ordering::Relaxed);
+                        return WalkState::Quit;
+                    }
+                    if let Ok(mut guard) = files.lock() {
+                        guard.push(relative);
+                    }
+                    WalkState::Continue
+                })
+            });
+            if let Ok(mut guard) = first_error.lock()
+                && let Some(error) = guard.take()
+            {
+                return Err(error);
+            }
+            if limit_exceeded.load(Ordering::Relaxed) {
+                return Err(RepoctlError::diagnostic(repoctl_core::Diagnostic::error(
+                    "repo.walk.too_many_files",
+                    format!("repository walk exceeded {max_files} files"),
+                )));
+            }
+        }
+        let mut files = files
+            .into_inner()
+            .map_err(|_| RepoctlError::Internal("walk results lock poisoned".to_string()))?;
         files.sort();
         files.dedup();
         Ok(files)
@@ -292,6 +399,29 @@ fn is_excluded_entry(entry: &DirEntry) -> bool {
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| matches!(name, ".git" | "target"))
+}
+
+fn is_heavy_discovery_entry(entry: &DirEntry) -> bool {
+    if !entry.file_type().is_some_and(|kind| kind.is_dir()) {
+        return false;
+    }
+    entry.file_name().to_str().is_some_and(|name| {
+        matches!(
+            name,
+            ".git"
+                | "target"
+                | "node_modules"
+                | "dist"
+                | ".next"
+                | ".turbo"
+                | ".pnpm-store"
+                | ".yarn"
+                | ".cache"
+                | ".venv"
+                | "__pycache__"
+                | ".repoctl"
+        )
+    })
 }
 
 fn is_excluded_path(path: &RepoRelativePath) -> bool {

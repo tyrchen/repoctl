@@ -45,6 +45,31 @@ pub trait RepoFileSystem: Send + Sync {
         root: &RepoRoot,
         request: &WalkRequest,
     ) -> Result<Vec<RepoRelativePath>, RepoctlError>;
+
+    /// Walks repo-relative files matching an exact file name.
+    ///
+    /// Adapters may override this to filter during traversal and avoid allocating paths for
+    /// non-matching entries.
+    fn walk_named(
+        &self,
+        root: &RepoRoot,
+        file_name: &str,
+        request: &WalkRequest,
+    ) -> Result<Vec<RepoRelativePath>, RepoctlError> {
+        let mut files = self
+            .walk(root, request)?
+            .into_iter()
+            .filter(|path| {
+                path.as_str()
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| name == file_name)
+            })
+            .collect::<Vec<_>>();
+        files.sort();
+        files.dedup();
+        Ok(files)
+    }
 }
 
 /// In-memory repo filesystem useful for service tests.

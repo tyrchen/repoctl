@@ -65,7 +65,6 @@ cargo deny check
 - 改 Rust 源码、公开 API、测试、示例、build script、feature 或 Cargo manifest：跑完整 Rust gate。
 - 改依赖和供应链相关文件：加跑 `cargo audit` 和 `cargo deny check`。
 - 只改文档：检查 Markdown、链接和示例命令是否正确，不需要跑 Rust 编译。
-- 改 AGENTS、CLAUDE 或 skill：跑 `make check-agent-sync`。
 
 行为很局部时，先跑窄一点的测试：
 

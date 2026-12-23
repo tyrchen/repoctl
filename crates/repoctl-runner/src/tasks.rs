@@ -5,6 +5,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, mpsc},
     thread,
+    time::Instant,
 };
 
 use repoctl_core::{ProcessCommand, ProcessOutput, ProcessRunner, RepoSnapshot, RepoctlError};
@@ -17,6 +18,7 @@ pub(super) fn run_process_commands(
     concurrency: usize,
     snapshot: &Arc<RepoSnapshot>,
     no_cache: bool,
+    fail_fast: bool,
 ) -> Result<Vec<(ProcessCommand, ProcessOutput)>, RepoctlError> {
     if !(1..=256).contains(&concurrency) {
         return Err(RepoctlError::Environment(
@@ -28,45 +30,75 @@ pub(super) fn run_process_commands(
     let mut completed = BTreeMap::<String, bool>::new();
     let mut results = BTreeMap::new();
     let mut fingerprints = BTreeMap::<String, String>::new();
+    let runtime_cache = Arc::new(cache::RuntimeProbeCache::default());
+    let mut aborted = false;
     thread::scope(|scope| -> Result<(), RepoctlError> {
         let (sender, receiver) = mpsc::channel();
         let mut running = 0;
         while !pending.is_empty() || running > 0 {
-            let ready = ready_tasks(&pending, &groups, &completed);
-            let made_progress = !ready.is_empty();
-            for id in ready {
-                if running >= concurrency {
-                    break;
+            if aborted {
+                let remaining = std::mem::take(&mut pending);
+                for id in remaining {
+                    if let Some(group) = groups.get(&id).cloned() {
+                        skip_group_with_reason(
+                            group,
+                            "skipped: fail-fast triggered by earlier task failure",
+                            &mut results,
+                        );
+                        completed.insert(id, false);
+                    }
                 }
-                let mut group = groups
-                    .get(&id)
-                    .cloned()
-                    .ok_or_else(|| RepoctlError::Internal("task group missing".to_string()))?;
-                pending.remove(&id);
-                let blocked = group
-                    .iter()
-                    .flat_map(|(_, c)| &c.prerequisites)
-                    .any(|dependency| completed.get(dependency) == Some(&false));
-                if blocked {
-                    skip_group(group, &mut results);
-                    completed.insert(id, false);
-                    continue;
+            } else {
+                let ready = ready_tasks(&pending, &groups, &completed);
+                let made_progress = !ready.is_empty();
+                for id in ready {
+                    if running >= concurrency {
+                        break;
+                    }
+                    let mut group = groups
+                        .get(&id)
+                        .cloned()
+                        .ok_or_else(|| RepoctlError::Internal("task group missing".to_string()))?;
+                    pending.remove(&id);
+                    let blocked = group
+                        .iter()
+                        .flat_map(|(_, c)| &c.prerequisites)
+                        .any(|dependency| completed.get(dependency) == Some(&false));
+                    if blocked {
+                        skip_group_with_reason(
+                            group,
+                            "skipped: prerequisite task failed",
+                            &mut results,
+                        );
+                        completed.insert(id, false);
+                        continue;
+                    }
+                    attach_fingerprints(&mut group, &fingerprints);
+                    let sender = sender.clone();
+                    let runner = Arc::clone(runner);
+                    let snapshot = Arc::clone(snapshot);
+                    let runtime_cache = Arc::clone(&runtime_cache);
+                    running += 1;
+                    scope.spawn(move || {
+                        let (success, outputs) =
+                            execute_group(group, &runner, &snapshot, no_cache, &runtime_cache);
+                        let _ = sender.send((id, success, outputs));
+                    });
                 }
-                attach_fingerprints(&mut group, &fingerprints);
-                let sender = sender.clone();
-                let runner = Arc::clone(runner);
-                let snapshot = Arc::clone(snapshot);
-                running += 1;
-                scope.spawn(move || {
-                    let (success, outputs) = execute_group(group, &runner, &snapshot, no_cache);
-                    let _ = sender.send((id, success, outputs));
-                });
+                if running == 0 && !pending.is_empty() && !made_progress {
+                    return Err(RepoctlError::Environment(
+                        "task graph contains a cycle or missing prerequisite".to_string(),
+                    ));
+                }
             }
             if running > 0 {
                 let (id, success, outputs) = receiver.recv().map_err(|error| {
                     RepoctlError::Internal(format!("task completion channel: {error}"))
                 })?;
                 running -= 1;
+                if fail_fast && !success {
+                    aborted = true;
+                }
                 store_completion(
                     id,
                     success,
@@ -75,10 +107,6 @@ pub(super) fn run_process_commands(
                     &mut completed,
                     &mut results,
                 );
-            } else if !pending.is_empty() && !made_progress {
-                return Err(RepoctlError::Environment(
-                    "task graph contains a cycle or missing prerequisite".to_string(),
-                ));
             }
         }
         Ok(())
@@ -86,15 +114,13 @@ pub(super) fn run_process_commands(
     Ok(results.into_values().collect())
 }
 
-fn skip_group(
+fn skip_group_with_reason(
     group: Vec<(usize, ProcessCommand)>,
+    reason: &str,
     results: &mut BTreeMap<usize, (ProcessCommand, ProcessOutput)>,
 ) {
     for (index, command) in group {
-        results.insert(
-            index,
-            (command, failed(125, "skipped: prerequisite task failed")),
-        );
+        results.insert(index, (command, failed(125, reason)));
     }
 }
 
@@ -176,12 +202,14 @@ fn execute_group(
     runner: &Arc<dyn ProcessRunner>,
     snapshot: &RepoSnapshot,
     no_cache: bool,
+    runtime_cache: &cache::RuntimeProbeCache,
 ) -> (bool, GroupOutputs) {
     let mut outputs = Vec::new();
     let mut success = true;
     let mut preceding_fingerprints = Vec::with_capacity(group.len());
     for (index, command) in group {
-        let output = if success {
+        let started = Instant::now();
+        let mut output = if success {
             match catch_unwind(AssertUnwindSafe(|| {
                 cache::run(
                     runner,
@@ -189,6 +217,7 @@ fn execute_group(
                     snapshot,
                     no_cache,
                     &preceding_fingerprints,
+                    runtime_cache,
                 )
             })) {
                 Ok(Ok(output)) => output,
@@ -198,6 +227,8 @@ fn execute_group(
         } else {
             failed(125, "skipped: an earlier command in this task failed")
         };
+        output.duration_millis =
+            Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
         success &= output.status == 0;
         preceding_fingerprints.push(output.fingerprint.clone());
         outputs.push((index, command, output));

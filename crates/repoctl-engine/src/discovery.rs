@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+use rayon::prelude::*;
 use repoctl_core::{
     Diagnostic, DiscoverRequest, GraphBuildInput, GraphBuilder, ManifestParser, ManifestSource,
     ProjectManifest, ProjectRelativePath, RepoFileSystem, RepoLocator, RepoRelativePath,
@@ -92,13 +93,19 @@ impl DiscoveryService {
             .parser
             .parse_repo(ManifestSource::new("repo.yaml", repo_bytes))?;
         let project_paths = self.discover_project_manifest_paths(&root)?;
+        let parsed = project_paths
+            .par_iter()
+            .map(|path| {
+                self.filesystem.read_file(&root, path).and_then(|bytes| {
+                    self.parser
+                        .parse_project(ManifestSource::new(path.as_str(), bytes))
+                })
+            })
+            .collect::<Vec<_>>();
         let mut diagnostics = Vec::new();
-        let mut projects = Vec::new();
-        for path in project_paths {
-            match self.filesystem.read_file(&root, &path).and_then(|bytes| {
-                self.parser
-                    .parse_project(ManifestSource::new(path.as_str(), bytes))
-            }) {
+        let mut projects = Vec::with_capacity(parsed.len());
+        for outcome in parsed {
+            match outcome {
                 Ok(project) => projects.push(project),
                 Err(error) => diagnostics.extend(error.diagnostics()),
             }
@@ -129,11 +136,9 @@ impl DiscoveryService {
         &self,
         root: &repoctl_core::RepoRoot,
     ) -> Result<Vec<RepoRelativePath>, RepoctlError> {
-        let files = self.filesystem.walk(root, &WalkRequest::default())?;
-        let mut project_paths = files
-            .into_iter()
-            .filter(|path| path.as_str().ends_with("project.yaml"))
-            .collect::<Vec<_>>();
+        let mut project_paths =
+            self.filesystem
+                .walk_named(root, "project.yaml", &WalkRequest::default())?;
         project_paths.sort();
         Ok(project_paths)
     }

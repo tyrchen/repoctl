@@ -283,8 +283,6 @@ impl Default for RawRepoIac {
 struct RawRepoAi {
     #[serde(default = "default_agent_skills_root")]
     agent_skills_root: String,
-    #[serde(default = "default_claude_skills_root")]
-    claude_skills_root: String,
     #[serde(default = "default_context_output")]
     context_output: String,
     #[serde(default)]
@@ -299,7 +297,6 @@ impl Default for RawRepoAi {
     fn default() -> Self {
         Self {
             agent_skills_root: default_agent_skills_root(),
-            claude_skills_root: default_claude_skills_root(),
             context_output: default_context_output(),
             instructions: AgentInstructions::default(),
             skills: AgentSkills::default(),
@@ -310,7 +307,7 @@ impl Default for RawRepoAi {
 
 impl RawRepoAi {
     /// The skills root `ai.skills` needs: required under `clade`, refused under `files`, which
-    /// writes the two harness roots instead.
+    /// writes `ai.agent_skills_root` instead.
     fn skills_root(&self) -> Result<Option<RepoRelativePath>, Diagnostic> {
         match (self.skills, &self.skills_root) {
             (AgentSkills::Clade, Some(root)) => RepoRelativePath::new(root.clone()).map(Some),
@@ -322,7 +319,7 @@ impl RawRepoAi {
             (AgentSkills::Files, Some(_)) => Err(Diagnostic::error(
                 "manifest.repo.ai_skills_root",
                 "`ai.skills_root` applies to `ai.skills: clade` only; `files` writes \
-                 `ai.agent_skills_root` and `ai.claude_skills_root`",
+                 `ai.agent_skills_root`",
             )),
             (AgentSkills::Files, None) => Ok(None),
         }
@@ -333,7 +330,6 @@ impl RawRepoAi {
         Ok(SkillRoot::of(
             self.skills,
             &RepoRelativePath::new(self.agent_skills_root.clone())?,
-            &RepoRelativePath::new(self.claude_skills_root.clone())?,
             self.skills_root()?.as_ref(),
         ))
     }
@@ -654,7 +650,6 @@ impl RawRepoManifest {
             skills_root: self.ai.skills_root()?,
             agent_skills: self.ai.skills,
             agent_skills_root: RepoRelativePath::new(self.ai.agent_skills_root)?,
-            claude_skills_root: RepoRelativePath::new(self.ai.claude_skills_root)?,
             context_output: RepoRelativePath::new(self.ai.context_output)?,
             agent_instructions: self.ai.instructions,
             generated_code_policy: parse_generated_policy(&self.protos.generated_code_policy)?,
@@ -1768,10 +1763,6 @@ fn default_agent_skills_root() -> String {
     ".agents/skills".to_string()
 }
 
-fn default_claude_skills_root() -> String {
-    ".claude/skills".to_string()
-}
-
 fn default_context_output() -> String {
     "target/repoctl/context-packs".to_string()
 }
@@ -1902,10 +1893,7 @@ post_render:
             .collect::<Vec<_>>();
         assert_eq!(
             roots,
-            [
-                (".agents/skills".to_string(), crate::SkillAudience::Codex),
-                (".claude/skills".to_string(), crate::SkillAudience::Claude),
-            ]
+            [(".agents/skills".to_string(), crate::SkillAudience::Codex),]
         );
         assert_eq!(
             YamlManifestParser::repo_skill_roots(REPO.as_bytes()).expect("roots"),

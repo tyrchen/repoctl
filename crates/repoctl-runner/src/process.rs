@@ -1,12 +1,12 @@
 //! Deadline-bounded argv execution with bounded pipe capture and child cleanup.
 
-use std::{io, path::Path, process::Stdio, time::Duration};
+use std::{io, path::Path, process::Stdio, sync::OnceLock, time::Duration};
 
 use repoctl_core::{ProcessCommand, ProcessOutput, ProcessRunner, RepoctlError};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
-    runtime::Builder,
+    runtime::{Builder, Runtime},
     time::timeout,
 };
 
@@ -33,12 +33,22 @@ pub(super) struct CapturedOutput {
     pub stderr: Vec<u8>,
 }
 
+fn shared_runtime() -> Result<&'static Runtime, RepoctlError> {
+    static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
+    let runtime = RUNTIME.get_or_init(|| {
+        Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|error| format!("process runtime: {error}"))
+    });
+    runtime
+        .as_ref()
+        .map_err(|message| RepoctlError::Environment(message.clone()))
+}
+
 pub(super) fn run_bytes(command: &ProcessCommand) -> Result<CapturedOutput, RepoctlError> {
-    let runtime = Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| RepoctlError::Environment(format!("process runtime: {error}")))?;
-    runtime.block_on(capture_process(command))
+    shared_runtime()?.block_on(capture_process(command))
 }
 
 async fn capture_process(command: &ProcessCommand) -> Result<CapturedOutput, RepoctlError> {

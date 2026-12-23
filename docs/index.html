@@ -1,0 +1,2215 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>repoctl — Graph-Aware Control Plane for Functional Monorepos</title>
+    <meta
+      name="description"
+      content="Pure-Rust, zero-unsafe control plane for functional monorepos: offline Cargo/Node/Python graph discovery, cycle & boundary policies, Cargo/pnpm/uv lockfile attribution, v2 content-addressed task cache, tree-sitter code-size inspection, and parallel doctor health checks."
+    />
+    <script>
+      try {
+        const p = new URLSearchParams(location.search);
+        if (p.get("theme") === "dark" || (!p.get("theme") && localStorage.getItem("repoctl_pages_theme") === "dark")) {
+          document.documentElement.classList.add("dark");
+        }
+      } catch {}
+    </script>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --bg-alt: #f5f5f7;
+        --card: #ffffff;
+        --card-soft: #f5f5f7;
+        --border: rgba(0, 0, 0, 0.08);
+        --border-strong: rgba(0, 0, 0, 0.14);
+        --ink: #1d1d1f;
+        --ink-2: #6e6e73;
+        --ink-3: #86868b;
+        --accent: #d97757;
+        --accent-hover: #c56242;
+        --accent-soft: rgba(217, 119, 87, 0.12);
+        --emerald: #1b7a4e;
+        --emerald-soft: rgba(27, 122, 78, 0.11);
+        --blue: #0071e3;
+        --blue-soft: rgba(0, 113, 227, 0.1);
+        --purple: #6e45b0;
+        --purple-soft: rgba(110, 69, 176, 0.11);
+        --amber: #b36b00;
+        --amber-soft: rgba(179, 107, 0, 0.11);
+        --danger: #d93025;
+        --btn-primary-bg: #1d1d1f;
+        --btn-primary-ink: #ffffff;
+        --btn-primary-hover: #333336;
+        --code-bg: #111113;
+        --code-head: #18181b;
+        --code-ink: #f5f5f7;
+        --code-border: rgba(255, 255, 255, 0.09);
+        --bar-track: rgba(0, 0, 0, 0.07);
+        --bar-other: #9b9ba0;
+        --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.03), 0 12px 32px rgba(0, 0, 0, 0.04);
+        --shadow-float: 0 24px 60px -20px rgba(0, 0, 0, 0.22), 0 4px 16px rgba(0, 0, 0, 0.06);
+        --nav-bg: rgba(255, 255, 255, 0.78);
+        --radius-xl: 28px;
+        --radius-lg: 22px;
+        --radius-md: 16px;
+      }
+
+      html.dark {
+        --bg: #000000;
+        --bg-alt: #0b0b0d;
+        --card: #141416;
+        --card-soft: #1c1c1f;
+        --border: rgba(255, 255, 255, 0.09);
+        --border-strong: rgba(255, 255, 255, 0.16);
+        --ink: #f5f5f7;
+        --ink-2: #a1a1a6;
+        --ink-3: #86868b;
+        --accent: #ef8a68;
+        --accent-hover: #f39c7e;
+        --accent-soft: rgba(239, 138, 104, 0.16);
+        --emerald: #46d18d;
+        --emerald-soft: rgba(70, 209, 141, 0.15);
+        --blue: #4da3ff;
+        --blue-soft: rgba(77, 163, 255, 0.15);
+        --purple: #b896f2;
+        --purple-soft: rgba(184, 150, 242, 0.16);
+        --amber: #f0b24f;
+        --amber-soft: rgba(240, 178, 79, 0.16);
+        --danger: #ff6961;
+        --btn-primary-bg: #f5f5f7;
+        --btn-primary-ink: #000000;
+        --btn-primary-hover: #ffffff;
+        --code-bg: #0f0f11;
+        --code-head: #17171a;
+        --code-ink: #f5f5f7;
+        --code-border: rgba(255, 255, 255, 0.1);
+        --bar-track: rgba(255, 255, 255, 0.1);
+        --bar-other: #6e6e73;
+        --shadow-card: 0 2px 16px rgba(0, 0, 0, 0.35);
+        --shadow-float: 0 28px 70px -20px rgba(0, 0, 0, 0.8);
+        --nav-bg: rgba(0, 0, 0, 0.78);
+      }
+
+      * { box-sizing: border-box; }
+      html { scroll-behavior: smooth; overflow-x: clip; }
+      body {
+        margin: 0;
+        overflow-x: clip;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+        font-size: 16px;
+        line-height: 1.65;
+        letter-spacing: -0.011em;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+      }
+      html[lang="zh-CN"] body { line-height: 1.75; letter-spacing: 0; }
+
+      .mono { font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      code {
+        font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.86em;
+        padding: 2px 7px;
+        border-radius: 6px;
+        background: var(--card-soft);
+        border: 1px solid var(--border);
+      }
+      pre code { padding: 0; background: transparent; border: none; font-size: inherit; }
+      a { color: var(--blue); text-decoration: none; }
+      a:hover { text-decoration: underline; }
+
+      .wrap {
+        width: 100%;
+        max-width: 1240px;
+        margin: 0 auto;
+        padding: 0 clamp(20px, 4.5vw, 52px);
+      }
+
+      /* Frosted-Glass Navbar */
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 50;
+        backdrop-filter: saturate(180%) blur(20px);
+        -webkit-backdrop-filter: saturate(180%) blur(20px);
+        background: var(--nav-bg);
+        border-bottom: 1px solid var(--border);
+      }
+      .nav {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 54px;
+        gap: 20px;
+      }
+      .brand-group { display: inline-flex; align-items: center; gap: 10px; }
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        color: var(--ink);
+        font-weight: 650;
+        font-size: 17px;
+        letter-spacing: -0.025em;
+      }
+      .brand:hover { text-decoration: none; }
+      .brand-mark {
+        width: 24px;
+        height: 24px;
+        border-radius: 7px;
+        background: linear-gradient(135deg, #d97757 0%, #c45c3e 100%);
+        color: #ffffff;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-family: "SF Mono", ui-monospace, monospace;
+        font-size: 12px;
+        font-weight: 700;
+      }
+      .ver-chip {
+        font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 2px 9px;
+        border-radius: 980px;
+        background: var(--card-soft);
+        border: 1px solid var(--border);
+        color: var(--ink-2);
+        transition: color 0.15s, border-color 0.15s;
+      }
+      .ver-chip:hover { color: var(--ink); border-color: var(--border-strong); text-decoration: none; }
+      .nav-links { display: flex; align-items: center; gap: 26px; font-size: 13px; }
+      .nav-links a { color: var(--ink-2); font-weight: 450; transition: color 0.15s; }
+      .nav-links a:hover { color: var(--ink); text-decoration: none; }
+      .nav-actions { display: flex; align-items: center; gap: 8px; }
+      .pill-btn {
+        border: 1px solid var(--border);
+        background: transparent;
+        color: var(--ink-2);
+        border-radius: 980px;
+        padding: 5px 12px;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: color 0.15s, border-color 0.15s, background 0.15s;
+      }
+      .pill-btn:hover { color: var(--ink); border-color: var(--border-strong); background: var(--card-soft); }
+
+      /* ==================== CHAPTER 1: HERO ==================== */
+      .hero-stage {
+        background: var(--bg);
+        padding: clamp(72px, 9.5vw, 128px) 0 clamp(72px, 9vw, 118px);
+        text-align: center;
+        position: relative;
+        overflow: hidden;
+      }
+      .hero-stage::before {
+        content: "";
+        position: absolute;
+        inset: -20% 0 auto 0;
+        height: 520px;
+        pointer-events: none;
+        background:
+          radial-gradient(ellipse 52% 48% at 50% 10%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 72%),
+          radial-gradient(ellipse 38% 36% at 75% 20%, color-mix(in srgb, var(--blue) 6%, transparent), transparent 70%);
+      }
+      .hero-inner { position: relative; max-width: 880px; margin: 0 auto; }
+      .hero-kicker {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        color: var(--accent);
+        margin-bottom: 24px;
+      }
+      .kicker-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--accent);
+        flex-shrink: 0;
+      }
+      .hero-stage h1 {
+        margin: 0 auto 26px;
+        font-size: clamp(2.7rem, 5.8vw, 4.7rem);
+        line-height: 1.06;
+        font-weight: 700;
+        letter-spacing: -0.04em;
+        color: var(--ink);
+        text-wrap: balance;
+      }
+      html[lang="zh-CN"] .hero-stage h1 {
+        font-size: clamp(2.35rem, 5.2vw, 4.15rem);
+        line-height: 1.15;
+        letter-spacing: -0.025em;
+      }
+      .hero-accent {
+        background: linear-gradient(125deg, #d97757 0%, #e8995a 55%, #c45c3e 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      .hero-lead {
+        margin: 0 auto 38px;
+        max-width: 680px;
+        font-size: clamp(17px, 1.7vw, 20px);
+        line-height: 1.6;
+        font-weight: 400;
+        color: var(--ink-2);
+        text-wrap: balance;
+      }
+      .hero-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        margin-bottom: 50px;
+      }
+      .btn-apple-primary {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        background: var(--btn-primary-bg);
+        color: var(--btn-primary-ink);
+        padding: 13px 26px;
+        border-radius: 980px;
+        font-size: 15px;
+        font-weight: 550;
+        letter-spacing: -0.01em;
+        transition: background 0.16s, transform 0.16s;
+      }
+      .btn-apple-primary:hover {
+        background: var(--btn-primary-hover);
+        text-decoration: none;
+        transform: translateY(-1px);
+      }
+      .btn-apple-secondary {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        background: transparent;
+        color: var(--ink);
+        border: 1px solid var(--border-strong);
+        padding: 12px 24px;
+        border-radius: 980px;
+        font-size: 15px;
+        font-weight: 500;
+        transition: border-color 0.16s, background 0.16s, transform 0.16s;
+      }
+      .btn-apple-secondary:hover {
+        background: var(--card-soft);
+        border-color: var(--ink-2);
+        text-decoration: none;
+        transform: translateY(-1px);
+      }
+      .btn-apple-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 12px 10px;
+        font-size: 15px;
+        font-weight: 500;
+        color: var(--blue);
+      }
+
+      .install-capsule {
+        max-width: 640px;
+        margin: 0 auto;
+      }
+      .install-shell {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+        padding: 14px 16px 14px 22px;
+        border-radius: 18px;
+        background: #141416;
+        border: 1px solid rgba(255, 255, 255, 0.11);
+        box-shadow: var(--shadow-float);
+      }
+      .install-cmd-wrap {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow-x: auto;
+        scrollbar-width: none;
+        text-align: left;
+      }
+      .install-cmd-wrap::-webkit-scrollbar { display: none; }
+      .install-prompt {
+        color: #ef8a68;
+        font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-weight: 650;
+        font-size: 14px;
+        user-select: none;
+      }
+      .install-shell code {
+        background: transparent;
+        border: none;
+        padding: 0;
+        color: #f5f5f7;
+        font-size: 14px;
+        white-space: nowrap;
+      }
+      .install-copy-btn {
+        border: none;
+        background: rgba(255, 255, 255, 0.12);
+        color: #f5f5f7;
+        border-radius: 980px;
+        padding: 7px 16px;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background 0.15s, color 0.15s;
+      }
+      .install-copy-btn:hover { background: #ffffff; color: #000000; }
+      .install-caption {
+        margin-top: 14px;
+        font-size: 12.5px;
+        color: var(--ink-3);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .install-caption a { color: var(--ink-2); font-weight: 500; }
+      .install-caption a:hover { color: var(--ink); }
+
+      /* ==================== CHAPTER 2: KEYNOTE BENTO (PURE BLACK STAGE) ==================== */
+      .keynote-stage {
+        background: #000000;
+        color: #f5f5f7;
+        padding: clamp(84px, 10.5vw, 136px) 0;
+        position: relative;
+        overflow: hidden;
+      }
+      .keynote-stage::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background:
+          radial-gradient(ellipse 60% 42% at 50% 0%, rgba(70, 209, 141, 0.08), transparent 68%),
+          radial-gradient(ellipse 46% 36% at 85% 88%, rgba(239, 138, 104, 0.09), transparent 72%);
+      }
+      .keynote-stage .wrap { position: relative; }
+      .stage-head {
+        text-align: center;
+        max-width: 740px;
+        margin: 0 auto clamp(46px, 5.5vw, 66px);
+      }
+      .eyebrow {
+        font-size: 12px;
+        font-weight: 650;
+        text-transform: uppercase;
+        letter-spacing: 0.12em;
+        color: var(--accent);
+        margin-bottom: 14px;
+      }
+      .keynote-stage .eyebrow { color: #ef8a68; }
+      .stage-head h2 {
+        margin: 0 0 18px;
+        font-size: clamp(2.1rem, 4.3vw, 3.45rem);
+        line-height: 1.08;
+        font-weight: 700;
+        letter-spacing: -0.035em;
+        text-wrap: balance;
+      }
+      html[lang="zh-CN"] .stage-head h2 {
+        font-size: clamp(1.95rem, 3.8vw, 3.05rem);
+        line-height: 1.18;
+        letter-spacing: -0.02em;
+      }
+      .stage-head p {
+        margin: 0;
+        font-size: clamp(16px, 1.5vw, 18.5px);
+        line-height: 1.6;
+        color: var(--ink-2);
+        text-wrap: balance;
+      }
+      .keynote-stage .stage-head p { color: #a1a1a6; }
+
+      .bento-grid {
+        display: grid;
+        grid-template-columns: repeat(12, minmax(0, 1fr));
+        gap: 20px;
+      }
+      .bento-tile {
+        position: relative;
+        overflow: hidden;
+        min-width: 0;
+        background: linear-gradient(180deg, #17171a 0%, #111113 100%);
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+        border-radius: var(--radius-xl);
+        padding: clamp(26px, 3vw, 38px);
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        transition: border-color 0.2s ease, transform 0.2s ease;
+      }
+      .bento-tile:hover {
+        border-color: rgba(255, 255, 255, 0.18);
+        transform: translateY(-2px);
+      }
+      .span-7 { grid-column: span 7; }
+      .span-5 { grid-column: span 5; }
+      .span-4 { grid-column: span 4; }
+      .bento-kicker {
+        font-size: 11.5px;
+        font-weight: 650;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+        color: #86868b;
+        margin-bottom: 16px;
+      }
+      .bento-stat {
+        font-size: clamp(2.6rem, 4.8vw, 4.2rem);
+        font-weight: 700;
+        line-height: 1;
+        letter-spacing: -0.04em;
+        font-variant-numeric: tabular-nums;
+        margin-bottom: 14px;
+      }
+      .bento-stat.sm { font-size: clamp(2.25rem, 3.6vw, 3.35rem); }
+      .grad-emerald {
+        background: linear-gradient(125deg, #7ef0b5 0%, #34c77b 55%, #1d9a5b 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      .grad-ember {
+        background: linear-gradient(125deg, #ffb496 0%, #ef8a68 55%, #d96443 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      .grad-blue {
+        background: linear-gradient(125deg, #9ad0ff 0%, #4da3ff 55%, #237ae4 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      .grad-violet {
+        background: linear-gradient(125deg, #dfd0ff 0%, #b592f5 55%, #8b63d9 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      .bento-title {
+        font-size: clamp(18px, 1.7vw, 21px);
+        font-weight: 650;
+        letter-spacing: -0.02em;
+        color: #f5f5f7;
+        margin: 0 0 10px;
+      }
+      .bento-desc {
+        font-size: 14.5px;
+        line-height: 1.62;
+        color: #a1a1a6;
+        margin: 0;
+        max-width: 52ch;
+      }
+      .bento-compare {
+        margin-top: 26px;
+        padding-top: 20px;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .bc-row { display: flex; flex-direction: column; gap: 6px; }
+      .bc-meta {
+        display: flex;
+        justify-content: space-between;
+        font-size: 12.5px;
+        font-variant-numeric: tabular-nums;
+      }
+      .bc-name { color: #d2d2d7; font-weight: 550; }
+      .bc-val { color: #86868b; font-weight: 600; }
+      .bc-val.win { color: #5de09e; }
+      .bc-track {
+        height: 7px;
+        border-radius: 980px;
+        background: rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+      }
+      .bc-fill { height: 100%; border-radius: 980px; }
+      .bc-fill.win { background: linear-gradient(90deg, #2fb873, #6ef0ae); }
+      .bc-fill.base { background: #52525b; }
+
+      /* ==================== CHAPTER 3: CAPABILITY HUB ==================== */
+      .hub-stage {
+        background: var(--bg-alt);
+        padding: clamp(84px, 10vw, 134px) 0;
+      }
+      .hub-tabs-bar {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 8px;
+        max-width: 1040px;
+        margin: 0 auto 32px;
+      }
+      .hub-tab {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        color: var(--ink-2);
+        border-radius: 980px;
+        padding: 9px 16px;
+        font-size: 13.5px;
+        font-weight: 550;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: all 0.16s ease;
+      }
+      .hub-tab:hover {
+        color: var(--ink);
+        border-color: var(--border-strong);
+        transform: translateY(-1px);
+      }
+      .hub-tab.active {
+        background: var(--btn-primary-bg);
+        border-color: var(--btn-primary-bg);
+        color: var(--btn-primary-ink);
+        box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.25);
+      }
+      .hub-tab .tab-sub {
+        font-size: 11px;
+        font-weight: 500;
+        opacity: 0.68;
+      }
+      .hub-tab.active .tab-sub { opacity: 0.82; }
+
+      .tab-panel { display: none; }
+      .tab-panel.active { display: block; }
+      .tab-panel.active.animate-in { animation: panelIn 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
+      @keyframes panelIn {
+        from { opacity: 0; transform: translateY(6px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+
+      .feature-banner {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-xl);
+        padding: clamp(26px, 3.2vw, 38px);
+        margin-bottom: 24px;
+        box-shadow: var(--shadow-card);
+        display: grid;
+        grid-template-columns: minmax(0, 1.32fr) minmax(320px, 1fr);
+        gap: 34px;
+        align-items: start;
+      }
+      .feature-banner h3 {
+        margin: 0 0 12px;
+        font-size: clamp(1.45rem, 2.3vw, 1.95rem);
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        line-height: 1.18;
+      }
+      .feature-banner p {
+        margin: 0 0 20px;
+        font-size: 15px;
+        line-height: 1.68;
+        color: var(--ink-2);
+      }
+      .feature-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        font-size: 12px;
+        font-weight: 550;
+        padding: 5px 12px;
+        border-radius: 980px;
+        background: var(--card-soft);
+        color: var(--ink-2);
+      }
+      .pill.accent { background: var(--accent-soft); color: var(--accent); }
+      .pill.emerald { background: var(--emerald-soft); color: var(--emerald); }
+      .pill.blue { background: var(--blue-soft); color: var(--blue); }
+      .pill.purple { background: var(--purple-soft); color: var(--purple); }
+      .pill.amber { background: var(--amber-soft); color: var(--amber); }
+
+      .spec-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+      }
+      .spec-box {
+        background: var(--card-soft);
+        border-radius: var(--radius-md);
+        padding: 15px 17px;
+      }
+      .spec-k {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--ink-3);
+        font-weight: 600;
+      }
+      .spec-v {
+        margin-top: 6px;
+        font-size: 13.5px;
+        font-weight: 600;
+        color: var(--ink);
+        line-height: 1.4;
+      }
+      .spec-v.mono { font-size: 12.2px; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+
+      .chart-grid-2 {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 24px;
+        margin-bottom: 24px;
+      }
+      .chart-card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-xl);
+        padding: clamp(24px, 3vw, 34px);
+        box-shadow: var(--shadow-card);
+        display: flex;
+        flex-direction: column;
+        margin-bottom: 24px;
+      }
+      .chart-grid-2 .chart-card { margin-bottom: 0; }
+      .chart-card h4 {
+        margin: 0 0 8px;
+        font-size: 17.5px;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+        line-height: 1.3;
+      }
+      .chart-sub {
+        margin: 0 0 20px;
+        font-size: 14px;
+        line-height: 1.66;
+        color: var(--ink-2);
+      }
+      .chart-foot {
+        margin-top: auto;
+        padding-top: 18px;
+        border-top: 1px solid var(--border);
+        font-size: 13px;
+        line-height: 1.65;
+        color: var(--ink-2);
+      }
+      .chart-foot strong { color: var(--ink); }
+
+      .bar-list { display: flex; flex-direction: column; gap: 16px; margin-bottom: 20px; }
+      .bar-row { display: flex; flex-direction: column; gap: 6px; }
+      .bar-meta {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 14px;
+        font-size: 13px;
+        line-height: 1.42;
+      }
+      .bar-name { font-weight: 550; color: var(--ink); }
+      .bar-val {
+        font-weight: 650;
+        font-size: 13px;
+        color: var(--ink);
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+      .bar-val.accent { color: var(--accent); }
+      .bar-val.emerald { color: var(--emerald); }
+      .bar-val.blue { color: var(--blue); }
+      .bar-val.purple { color: var(--purple); }
+      .bar-track {
+        position: relative;
+        height: 8px;
+        border-radius: 980px;
+        background: var(--bar-track);
+        overflow: hidden;
+      }
+      .bar-fill { height: 100%; border-radius: 980px; background: var(--accent); }
+      .bar-fill.emerald { background: var(--emerald); }
+      .bar-fill.blue { background: var(--blue); }
+      .bar-fill.purple { background: var(--purple); }
+      .bar-fill.amber { background: var(--amber); }
+      .bar-fill.other { background: var(--bar-other); }
+
+      .svg-wrap { width: 100%; overflow-x: auto; margin-bottom: 16px; }
+      .svg-wrap svg { display: block; width: 100%; height: auto; }
+      svg text { font-family: "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+
+      .chart-grid-2 > *, .usage-grid > *, .pillar-grid > *, .feature-banner > * { min-width: 0; }
+      .table-wrap {
+        max-width: 100%;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-xl);
+        box-shadow: var(--shadow-card);
+        margin-bottom: 24px;
+      }
+      table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+      th, td {
+        padding: 15px 16px;
+        text-align: left;
+        border-bottom: 1px solid var(--border);
+        vertical-align: middle;
+        line-height: 1.5;
+      }
+      th:first-child, td:first-child { padding-left: 24px; }
+      th:last-child, td:last-child { padding-right: 22px; }
+      th {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--ink-3);
+        background: var(--card);
+        font-weight: 600;
+        white-space: nowrap;
+        padding-top: 18px;
+        padding-bottom: 14px;
+      }
+      tr:last-child td { border-bottom: none; }
+      tbody tr { transition: background 0.14s ease; }
+      tbody tr:hover { background: var(--card-soft); }
+      .td-sub { display: block; margin-top: 3px; font-size: 12.5px; color: var(--ink-2); }
+      .jump-btn {
+        display: inline-flex;
+        align-items: center;
+        border: 1px solid var(--border-strong);
+        background: transparent;
+        color: var(--ink);
+        border-radius: 980px;
+        padding: 6px 14px;
+        font-size: 12.5px;
+        font-weight: 550;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: all 0.15s ease;
+      }
+      .jump-btn:hover {
+        background: var(--btn-primary-bg);
+        border-color: var(--btn-primary-bg);
+        color: var(--btn-primary-ink);
+        text-decoration: none;
+      }
+      .yes { color: var(--emerald); font-weight: 650; }
+
+      .usage-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+      .code-card {
+        background: var(--code-bg);
+        color: var(--code-ink);
+        border: 1px solid var(--code-border);
+        border-radius: var(--radius-lg);
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        box-shadow: 0 12px 32px -16px rgba(0, 0, 0, 0.32);
+      }
+      .code-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 13px 18px;
+        background: var(--code-head);
+        border-bottom: 1px solid var(--code-border);
+        font-size: 12.5px;
+        color: #a1a1a6;
+        font-weight: 550;
+      }
+      .term-title { display: inline-flex; align-items: center; gap: 10px; }
+      .term-dots { display: inline-flex; gap: 6px; }
+      .term-dots span { width: 10px; height: 10px; border-radius: 999px; display: block; opacity: 0.72; }
+      .term-dots span:nth-child(1) { background: #ff5f57; }
+      .term-dots span:nth-child(2) { background: #febc2e; }
+      .term-dots span:nth-child(3) { background: #28c840; }
+      .copy-btn {
+        border: none;
+        background: rgba(255, 255, 255, 0.1);
+        color: #f5f5f7;
+        border-radius: 980px;
+        padding: 5px 13px;
+        font-size: 11.5px;
+        font-weight: 550;
+        cursor: pointer;
+        transition: background 0.15s, color 0.15s;
+      }
+      .copy-btn:hover { background: #ffffff; color: #000000; }
+      .code-card pre {
+        margin: 0;
+        padding: 20px 22px;
+        overflow-x: auto;
+        font-size: 13px;
+        line-height: 1.72;
+      }
+
+      /* ==================== CHAPTER 4: QUICK START ==================== */
+      .qs-stage {
+        background: var(--bg);
+        padding: clamp(84px, 10vw, 134px) 0;
+      }
+      .qs-segmented-wrap {
+        display: flex;
+        justify-content: center;
+        margin-bottom: 28px;
+      }
+      .qs-tabs {
+        display: inline-flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 4px;
+        padding: 5px;
+        border-radius: 980px;
+        background: var(--card-soft);
+        border: 1px solid var(--border);
+      }
+      .qs-tab {
+        border: none;
+        background: transparent;
+        color: var(--ink-2);
+        border-radius: 980px;
+        padding: 9px 18px;
+        font-size: 13.5px;
+        font-weight: 550;
+        cursor: pointer;
+        transition: all 0.16s ease;
+      }
+      .qs-tab:hover { color: var(--ink); }
+      .qs-tab.active {
+        background: var(--card);
+        color: var(--ink);
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+      }
+      html.dark .qs-tab.active { background: #2c2c30; color: #ffffff; }
+      .qs-terminal-wrap { max-width: 900px; margin: 0 auto; }
+
+      /* ==================== CHAPTER 5: ARCHITECTURE ==================== */
+      .arch-stage {
+        background: var(--bg-alt);
+        padding: clamp(84px, 10vw, 134px) 0;
+      }
+      .pillar-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 22px;
+        margin-bottom: 28px;
+      }
+      .pillar-card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-xl);
+        padding: clamp(26px, 3vw, 36px);
+        box-shadow: var(--shadow-card);
+      }
+      .pillar-icon {
+        width: 42px;
+        height: 42px;
+        border-radius: 12px;
+        background: var(--card-soft);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 18px;
+        color: var(--accent);
+        font-family: "SF Mono", ui-monospace, monospace;
+        font-weight: 700;
+        font-size: 15px;
+      }
+      .pillar-card h3 {
+        margin: 0 0 10px;
+        font-size: 19px;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+      }
+      .pillar-card p {
+        margin: 0;
+        font-size: 14.8px;
+        line-height: 1.68;
+        color: var(--ink-2);
+      }
+      .workspace-tree-wrap { max-width: 900px; margin: 0 auto; }
+
+      /* ==================== FOOTER ==================== */
+      footer {
+        background: var(--bg);
+        border-top: 1px solid var(--border);
+        padding: 40px 0 52px;
+        font-size: 13px;
+        color: var(--ink-2);
+      }
+      .foot-inner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+      .foot-links { display: flex; flex-wrap: wrap; gap: 20px; }
+      .foot-links a { color: var(--ink-2); }
+      .foot-links a:hover { color: var(--ink); }
+
+      @media (max-width: 960px) {
+        .nav-links { display: none; }
+        .span-7, .span-5, .span-4 { grid-column: span 12; }
+        .feature-banner, .chart-grid-2, .usage-grid, .pillar-grid { grid-template-columns: 1fr; }
+      }
+      @media (max-width: 600px) {
+        .spec-grid { grid-template-columns: 1fr; }
+        .install-shell { padding: 12px 14px; }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="wrap nav">
+        <div class="brand-group">
+          <a class="brand" href="#">
+            <span class="brand-mark">rc</span>
+            <span>repoctl</span>
+          </a>
+          <a class="ver-chip" href="https://github.com/tyrchen/repoctl/releases">v0.11.0</a>
+        </div>
+        <nav class="nav-links" aria-label="Primary">
+          <a href="#highlights" data-i18n="nav_highlights">Highlights</a>
+          <a href="#capabilities" data-i18n="nav_capabilities">Capabilities</a>
+          <a href="#quickstart" data-i18n="nav_quickstart">Quick Start</a>
+          <a href="#architecture" data-i18n="nav_arch">Architecture</a>
+          <a href="https://github.com/tyrchen/repoctl">GitHub</a>
+        </nav>
+        <div class="nav-actions">
+          <button id="langBtn" class="pill-btn" type="button">中文</button>
+          <button id="themeBtn" class="pill-btn" type="button">Dark</button>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <!-- ==================== CHAPTER 1: HERO ==================== -->
+      <section class="hero-stage">
+        <div class="wrap hero-inner">
+          <div class="hero-kicker">
+            <span class="kicker-dot"></span>
+            <span data-i18n="hero_kicker">Pure Rust 2024 · Zero Unsafe · Functional Monorepo Control Plane</span>
+          </div>
+          <h1 data-i18n="hero_title">
+            One validated graph for <span class="hero-accent">humans, CI, and agents.</span>
+          </h1>
+          <p class="hero-lead" data-i18n="hero_lead">
+            <code>repoctl</code> turns functional monorepos into a single offline-verified model: project boundaries, Cargo/pnpm/uv lockfile attribution, v2 content-addressed task caching, tree-sitter code-size checks, and 8-section parallel health gates.
+          </p>
+          <div class="hero-actions">
+            <a class="btn-apple-primary" href="#quickstart" data-i18n="hero_cta_start">Get Started</a>
+            <a class="btn-apple-secondary" href="#capabilities" data-i18n="hero_cta_explore">Explore 23 Commands</a>
+            <a class="btn-apple-link" href="https://github.com/tyrchen/repoctl" data-i18n="hero_cta_gh">View on GitHub →</a>
+          </div>
+          <div class="install-capsule">
+            <div class="install-shell">
+              <div class="install-cmd-wrap">
+                <span class="install-prompt">$</span>
+                <code id="heroInstallCmd">cargo install repoctl-cli --locked</code>
+              </div>
+              <button class="install-copy-btn" type="button" data-copy="heroInstallCmd" data-i18n="copy">Copy</button>
+            </div>
+            <div class="install-caption">
+              <span data-i18n="hero_caption">Single Rust binary · macOS &amp; Linux · Shell completions for zsh / bash / fish</span>
+              <span>·</span>
+              <a href="https://github.com/tyrchen/repoctl/blob/master/README.md">README (EN)</a>
+              <span>·</span>
+              <a href="https://github.com/tyrchen/repoctl/blob/master/README.zh-CN.md">简体中文</a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== CHAPTER 2: KEYNOTE BENTO ==================== -->
+      <section id="highlights" class="keynote-stage">
+        <div class="wrap">
+          <div class="stage-head">
+            <div class="eyebrow" data-i18n="kn_eyebrow">Engineered for Speed &amp; Safety</div>
+            <h2 data-i18n="kn_title">Monorepo governance without the slowness.</h2>
+            <p data-i18n="kn_desc">
+              Built in Rust 2024 with <code>#![forbid(unsafe_code)]</code> across every crate. Parallel discovery, command-scoped manifest caches, and content-addressed blobs keep daily checks in milliseconds.
+            </p>
+          </div>
+          <div class="bento-grid">
+            <article class="bento-tile span-7">
+              <div>
+                <div class="bento-kicker" data-i18n="b1_k">Lockfile-Aware Impact Engine</div>
+                <div class="bento-stat grad-emerald">3 Ecosystems</div>
+                <h3 class="bento-title" data-i18n="b1_t">Cargo, pnpm, and uv attributed to exact projects.</h3>
+                <p class="bento-desc" data-i18n="b1_d">
+                  Bumping one crate or npm/Python package no longer explodes CI across the entire monorepo. <code>repoctl</code> diffs root lockfiles semantically, traces reverse dependencies, and falls back to repo-wide impact only when global settings change.
+                </p>
+              </div>
+              <div class="bento-compare">
+                <div class="bc-row">
+                  <div class="bc-meta">
+                    <span class="bc-name" data-i18n="b1_bar1">repoctl lockfile attribution (1 changed dep)</span>
+                    <span class="bc-val win" data-i18n="b1_bar1_v">Only consuming projects</span>
+                  </div>
+                  <div class="bc-track"><div class="bc-fill win" style="width: 18%"></div></div>
+                </div>
+                <div class="bc-row">
+                  <div class="bc-meta">
+                    <span class="bc-name" data-i18n="b1_bar2">Naive root lockfile glob rule</span>
+                    <span class="bc-val" data-i18n="b1_bar2_v">100% of monorepo rebuilt</span>
+                  </div>
+                  <div class="bc-track"><div class="bc-fill base" style="width: 100%"></div></div>
+                </div>
+              </div>
+            </article>
+
+            <article class="bento-tile span-5">
+              <div>
+                <div class="bento-kicker" data-i18n="b2_k">v2 Content-Addressed Task Cache</div>
+                <div class="bento-stat grad-ember">BLAKE3</div>
+                <h3 class="bento-title" data-i18n="b2_t">Deduplicated binary blobs + CLI pruning.</h3>
+                <p class="bento-desc" data-i18n="b2_d">
+                  Task outputs live as atomic binary blobs under <code>.repoctl/cache/blobs/</code> with lightweight JSON metadata, dependency-scoped input hashing, memoized runtime probes, and <code>repoctl cache status / prune</code>.
+                </p>
+              </div>
+            </article>
+
+            <article class="bento-tile span-4">
+              <div>
+                <div class="bento-kicker" data-i18n="b3_k">Parallel Health Gate</div>
+                <div class="bento-stat sm grad-blue">8 Sections</div>
+                <h3 class="bento-title" data-i18n="b3_t">One <code>doctor --agent</code> hand-off check.</h3>
+                <p class="bento-desc" data-i18n="b3_d">
+                  Runs graph, affected, skills, hygiene, codegen, inspect-size, proto, and IaC concurrently on one pinned snapshot and shared <code>CachingGitProvider</code>, with <code>--only</code> and <code>--skip</code> filters.
+                </p>
+              </div>
+            </article>
+
+            <article class="bento-tile span-4">
+              <div>
+                <div class="bento-kicker" data-i18n="b4_k">Graph &amp; Policy Guarantees</div>
+                <div class="bento-stat sm grad-violet">0 Cycles</div>
+                <h3 class="bento-title" data-i18n="b4_t">Tarjan SCC cycle &amp; boundary enforcement.</h3>
+                <p class="bento-desc" data-i18n="b4_d">
+                  Catches circular project dependencies, app-to-app imports, framework/foundation internal leaks, direct edits to generated code, and dangling task prerequisites before code review.
+                </p>
+              </div>
+            </article>
+
+            <article class="bento-tile span-4">
+              <div>
+                <div class="bento-kicker" data-i18n="b5_k">Unified Control Plane</div>
+                <div class="bento-stat sm grad-emerald">23 Commands</div>
+                <h3 class="bento-title" data-i18n="b5_t">Zero unsafe. Single static Rust binary.</h3>
+                <p class="bento-desc" data-i18n="b5_d">
+                  Every command supports human tables and machine-readable JSON, plus Mermaid diagrams, GitHub Actions matrices, bounded repo adoption, and native shell completions.
+                </p>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== CHAPTER 3: CAPABILITY HUB ==================== -->
+      <section id="capabilities" class="hub-stage">
+        <div class="wrap">
+          <div class="stage-head">
+            <div class="eyebrow" data-i18n="hub_eyebrow">Interactive Capability Hub</div>
+            <h2 data-i18n="hub_title">Everything your monorepo needs in one model.</h2>
+            <p data-i18n="hub_desc">
+              Switch tabs to explore how <code>repoctl</code> models boundaries, lockfile attribution, v2 caching, code-size inspection, parallel doctor checks, and CI/ops automation.
+            </p>
+          </div>
+
+          <div class="hub-tabs-bar" role="tablist" aria-label="Capabilities">
+            <button class="hub-tab active" type="button" role="tab" aria-selected="true" data-tab="overview">
+              <span data-i18n="tab_overview">Overview</span>
+              <span class="tab-sub">23 cmds</span>
+            </button>
+            <button class="hub-tab" type="button" role="tab" aria-selected="false" data-tab="graph">
+              <span data-i18n="tab_graph">Graph &amp; Policy</span>
+              <span class="tab-sub">Tarjan SCC</span>
+            </button>
+            <button class="hub-tab" type="button" role="tab" aria-selected="false" data-tab="affected">
+              <span data-i18n="tab_affected">Affected &amp; Lockfiles</span>
+              <span class="tab-sub">Cargo·pnpm·uv</span>
+            </button>
+            <button class="hub-tab" type="button" role="tab" aria-selected="false" data-tab="tasks">
+              <span data-i18n="tab_tasks">Tasks &amp; Cache v2</span>
+              <span class="tab-sub">BLAKE3</span>
+            </button>
+            <button class="hub-tab" type="button" role="tab" aria-selected="false" data-tab="inspect">
+              <span data-i18n="tab_inspect">Code Inspection</span>
+              <span class="tab-sub">tree-sitter</span>
+            </button>
+            <button class="hub-tab" type="button" role="tab" aria-selected="false" data-tab="doctor">
+              <span data-i18n="tab_doctor">Doctor &amp; AI Agents</span>
+              <span class="tab-sub">8 sections</span>
+            </button>
+            <button class="hub-tab" type="button" role="tab" aria-selected="false" data-tab="ci">
+              <span data-i18n="tab_ci">CI, Adopt &amp; Ops</span>
+              <span class="tab-sub">Buf·IaC</span>
+            </button>
+          </div>
+
+          <!-- TAB 1: OVERVIEW -->
+          <div id="panel-overview" class="tab-panel active">
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th data-i18n="th_domain">Domain</th>
+                    <th data-i18n="th_cmds">Commands</th>
+                    <th data-i18n="th_highlights">v0.11.0 Highlights</th>
+                    <th data-i18n="th_explore">Deep Dive</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>Graph &amp; Policy</strong><span class="td-sub" data-i18n="ov_g_s">Discovery, edges &amp; architecture rules</span></td>
+                    <td><code>graph</code> <code>explain</code> <code>lint-boundaries</code></td>
+                    <td data-i18n="ov_g_d">Parallel <code>walk_named</code> discovery, offline Cargo/Node/Python batch cache, O(N log N) graph dedup, Tarjan SCC cycle detection</td>
+                    <td><button class="jump-btn" type="button" data-jump="graph" data-i18n="btn_inspect">Inspect →</button></td>
+                  </tr>
+                  <tr>
+                    <td><strong>Affected &amp; PR</strong><span class="td-sub" data-i18n="ov_a_s">Change impact &amp; reviewer routing</span></td>
+                    <td><code>affected</code> <code>pr summary</code></td>
+                    <td data-i18n="ov_a_d">Merge-base diffs, reverse dependency propagation, Cargo/pnpm/uv root lockfile attribution, Mermaid impact graphs</td>
+                    <td><button class="jump-btn" type="button" data-jump="affected" data-i18n="btn_inspect">Inspect →</button></td>
+                  </tr>
+                  <tr>
+                    <td><strong>Tasks &amp; Cache v2</strong><span class="td-sub" data-i18n="ov_t_s">DAG runner &amp; local artifact store</span></td>
+                    <td><code>run</code> <code>cache status</code> <code>cache prune</code></td>
+                    <td data-i18n="ov_t_d"><code>--fail-fast</code>, per-command timing, v2 BLAKE3 binary blob cache, scoped input hashing, memoized runtime probes</td>
+                    <td><button class="jump-btn" type="button" data-jump="tasks" data-i18n="btn_inspect">Inspect →</button></td>
+                  </tr>
+                  <tr>
+                    <td><strong>Code Inspection</strong><span class="td-sub" data-i18n="ov_i_s">Syntax-aware size governance</span></td>
+                    <td><code>inspect size</code></td>
+                    <td data-i18n="ov_i_d">Rust, TypeScript/TSX &amp; Python via <code>tree-sitter 0.27</code>, thread-local parser reuse, precompiled overrides, <code>--top N</code> ranking</td>
+                    <td><button class="jump-btn" type="button" data-jump="inspect" data-i18n="btn_inspect">Inspect →</button></td>
+                  </tr>
+                  <tr>
+                    <td><strong>Doctor &amp; AI</strong><span class="td-sub" data-i18n="ov_d_s">Hand-off gate &amp; agent policy</span></td>
+                    <td><code>doctor</code> <code>context</code> <code>skills</code></td>
+                    <td data-i18n="ov_d_d">8-section parallel checks with <code>--only/--skip/--agent</code>, shared <code>CachingGitProvider</code>, clean <code>AGENTS.md</code> &amp; Clade skills</td>
+                    <td><button class="jump-btn" type="button" data-jump="doctor" data-i18n="btn_inspect">Inspect →</button></td>
+                  </tr>
+                  <tr>
+                    <td><strong>CI, Adopt &amp; Ops</strong><span class="td-sub" data-i18n="ov_c_s">Pipelines, migration &amp; infra</span></td>
+                    <td><code>ci</code> <code>adopt</code> <code>hygiene</code> <code>proto</code> <code>iac</code> <code>ops</code> <code>provider</code></td>
+                    <td data-i18n="ov_c_d">Executable GitHub Actions matrices, bounded repo adoption, Buf breaking checks, non-mutating IaC/ops planning</td>
+                    <td><button class="jump-btn" type="button" data-jump="ci" data-i18n="btn_inspect">Inspect →</button></td>
+                  </tr>
+                  <tr>
+                    <td><strong>Scaffolding &amp; DX</strong><span class="td-sub" data-i18n="ov_s_s">Bootstrap, templates &amp; completions</span></td>
+                    <td><code>init</code> <code>new</code> <code>template</code> <code>codegen</code> <code>completions</code></td>
+                    <td data-i18n="ov_s_d">Runnable project starters, MiniJinja 3.1 templates, generated-code guard, <code>zsh/bash/fish/powershell/elvish</code> completions</td>
+                    <td><a class="jump-btn" href="#quickstart" data-i18n="btn_qs">Quick Start →</a></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- TAB 2: GRAPH & POLICY -->
+          <div id="panel-graph" class="tab-panel">
+            <div class="feature-banner">
+              <div>
+                <h3 data-i18n="g_title">Functional Layers &amp; Offline Dependency Graph</h3>
+                <p data-i18n="g_desc">
+                  <code>DiscoveryService</code> discovers <code>project.yaml</code> manifests in parallel and inspects local Rust, Node/TypeScript, and Python manifests offline without network access. Every edge is classified against public facades, public clients, and internal areas — and validated for cycles via Tarjan SCC.
+                </p>
+                <div class="feature-pills">
+                  <span class="pill accent">Parallel walk_named</span>
+                  <span class="pill emerald">CargoManifestCache</span>
+                  <span class="pill blue">O(N log N) Dedup</span>
+                  <span class="pill purple">policy.dependency_cycle</span>
+                </div>
+              </div>
+              <div class="spec-grid">
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_modes">Validation Modes</div>
+                  <div class="spec-v mono">metadata · structural · full</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_inspectors">Offline Inspectors</div>
+                  <div class="spec-v">Rust · TypeScript · Python</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_rules">Built-In Rules</div>
+                  <div class="spec-v">8 Policy Rules (incl. Cycle)</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_exports">Outputs</div>
+                  <div class="spec-v mono">human · json · mermaid</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="chart-card">
+              <h4 data-i18n="g_svg_title">Functional Monorepo Boundary Model</h4>
+              <p class="chart-sub" data-i18n="g_svg_sub">
+                Allowed dependency flows point downward through declared facades and clients. Cross-app imports, internal leaks, and circular project dependencies are blocked at validation time.
+              </p>
+              <div class="svg-wrap">
+                <svg viewBox="0 0 920 260" role="img" aria-label="Functional monorepo layer architecture">
+                  <defs>
+                    <marker id="arr-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--emerald)" />
+                    </marker>
+                    <marker id="arr-bad" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--danger)" />
+                    </marker>
+                  </defs>
+                  <!-- Layer 1: Apps -->
+                  <rect x="28" y="20" width="250" height="72" rx="14" fill="var(--card-soft)" stroke="var(--blue)" stroke-width="1.5" />
+                  <text x="153" y="49" text-anchor="middle" fill="var(--ink)" font-size="14" font-weight="650">apps/catalog</text>
+                  <text x="153" y="72" text-anchor="middle" fill="var(--ink-2)" font-size="12" data-i18n-svg="svg_app_sub">Product Application</text>
+
+                  <rect x="335" y="20" width="250" height="72" rx="14" fill="var(--card-soft)" stroke="var(--blue)" stroke-width="1.5" />
+                  <text x="460" y="49" text-anchor="middle" fill="var(--ink)" font-size="14" font-weight="650">apps/checkout</text>
+                  <text x="460" y="72" text-anchor="middle" fill="var(--ink-2)" font-size="12" data-i18n-svg="svg_app_sub2">Product Application</text>
+
+                  <rect x="642" y="20" width="250" height="72" rx="14" fill="var(--card-soft)" stroke="var(--purple)" stroke-width="1.5" />
+                  <text x="767" y="49" text-anchor="middle" fill="var(--ink)" font-size="14" font-weight="650">tools/*</text>
+                  <text x="767" y="72" text-anchor="middle" fill="var(--ink-2)" font-size="12" data-i18n-svg="svg_tool_sub">Internal Engineering Tools</text>
+
+                  <!-- Denied cross-app edge -->
+                  <line x1="278" y1="56" x2="335" y2="56" stroke="var(--danger)" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arr-bad)" />
+                  <text x="306" y="46" text-anchor="middle" fill="var(--danger)" font-size="11" font-weight="650">DENY</text>
+
+                  <!-- Layer 2: Frameworks / Foundations / Protos -->
+                  <rect x="28" y="162" width="265" height="76" rx="14" fill="var(--card-soft)" stroke="var(--emerald)" stroke-width="1.5" />
+                  <text x="160" y="191" text-anchor="middle" fill="var(--ink)" font-size="14" font-weight="650">frameworks/*</text>
+                  <text x="160" y="214" text-anchor="middle" fill="var(--ink-2)" font-size="12" data-i18n-svg="svg_fw_sub">Public Facade (Internals Private)</text>
+
+                  <rect x="328" y="162" width="265" height="76" rx="14" fill="var(--card-soft)" stroke="var(--emerald)" stroke-width="1.5" />
+                  <text x="460" y="191" text-anchor="middle" fill="var(--ink)" font-size="14" font-weight="650">foundations/*</text>
+                  <text x="460" y="214" text-anchor="middle" fill="var(--ink-2)" font-size="12" data-i18n-svg="svg_fd_sub">Public Client + Owned Contracts</text>
+
+                  <rect x="628" y="162" width="264" height="76" rx="14" fill="var(--card-soft)" stroke="var(--accent)" stroke-width="1.5" />
+                  <text x="760" y="191" text-anchor="middle" fill="var(--ink)" font-size="14" font-weight="650">protos/ &amp; core-infra/</text>
+                  <text x="760" y="214" text-anchor="middle" fill="var(--ink-2)" font-size="12" data-i18n-svg="svg_ci_sub">Contracts &amp; Shared Infrastructure</text>
+
+                  <!-- Allowed downward arrows -->
+                  <line x1="153" y1="92" x2="153" y2="156" stroke="var(--emerald)" stroke-width="1.8" marker-end="url(#arr-ok)" />
+                  <line x1="210" y1="92" x2="400" y2="156" stroke="var(--emerald)" stroke-width="1.8" marker-end="url(#arr-ok)" />
+                  <line x1="460" y1="92" x2="460" y2="156" stroke="var(--emerald)" stroke-width="1.8" marker-end="url(#arr-ok)" />
+                  <line x1="515" y1="92" x2="710" y2="156" stroke="var(--emerald)" stroke-width="1.8" marker-end="url(#arr-ok)" />
+
+                  <!-- Cycle check badge -->
+                  <rect x="303" y="114" width="118" height="24" rx="12" fill="var(--accent-soft)" />
+                  <text x="362" y="130" text-anchor="middle" fill="var(--accent)" font-size="11" font-weight="650" data-i18n-svg="svg_scc_badge">Tarjan SCC: 0 Cycles</text>
+                </svg>
+              </div>
+              <div class="chart-foot" data-i18n="g_svg_foot">
+                <strong>Guaranteed soundness:</strong> <code>CrossAppDependencyRule</code>, <code>FrameworkFacadeOnlyRule</code>, <code>FoundationPublicClientOnlyRule</code>, <code>DependencyCycleRule</code>, <code>GeneratedCodeReadonlyRule</code>, <code>HighRiskIacRule</code>, and <code>TaskPrerequisiteRule</code> all run deterministically in <code>repoctl graph validate</code>.
+              </div>
+            </div>
+
+            <div class="usage-grid">
+              <div class="code-card">
+                <div class="code-head">
+                  <span class="term-title"><span class="term-dots"><span></span><span></span><span></span></span><span data-i18n="u_graph_cli">Graph Validation &amp; Explanation</span></span>
+                  <button class="copy-btn" type="button" data-copy="code-graph-1" data-i18n="copy">Copy</button>
+                </div>
+                <pre><code id="code-graph-1"># Offline metadata + local TOML/JSON/pyproject inspection
+repoctl graph validate
+
+# Export deterministic Mermaid topology
+repoctl graph print --diagram mermaid
+
+# Inspect one project's owners, areas, and edges
+repoctl explain apps.catalog</code></pre>
+              </div>
+              <div class="code-card">
+                <div class="code-head">
+                  <span class="term-title"><span class="term-dots"><span></span><span></span><span></span></span><span data-i18n="u_graph_diag">Cycle &amp; Boundary Diagnostics</span></span>
+                  <button class="copy-btn" type="button" data-copy="code-graph-2" data-i18n="copy">Copy</button>
+                </div>
+                <pre><code id="code-graph-2"># Lint path &amp; boundary policies for specific edits
+repoctl lint-boundaries \
+  --changed-file apps/catalog/src/generated/api.rs \
+  --changed-file apps/catalog/iac/stacks/prod/main.ts
+
+# Machine-readable JSON diagnostics
+repoctl graph validate --format json</code></pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 3: AFFECTED & LOCKFILES -->
+          <div id="panel-affected" class="tab-panel">
+            <div class="feature-banner">
+              <div>
+                <h3 data-i18n="a_title">Multi-Language Lockfile Attribution</h3>
+                <p data-i18n="a_desc">
+                  In polyglot monorepos, root lockfiles change on nearly every dependency bump. <code>repoctl</code> semantically parses old and new versions of <code>Cargo.lock</code>, <code>Cargo.toml</code>, <code>pnpm-lock.yaml</code>, <code>pnpm-workspace.yaml</code>, <code>uv.lock</code>, and root <code>pyproject.toml</code>, traces reverse dependency graphs to owning projects, and conservatively falls back to repo-wide impact whenever global settings change.
+                </p>
+                <div class="feature-pills">
+                  <span class="pill accent">Cargo.lock O(1) Index</span>
+                  <span class="pill emerald">pnpm v6 &amp; v9</span>
+                  <span class="pill blue">uv.lock + pyproject</span>
+                  <span class="pill amber">Conservative Fallback</span>
+                </div>
+              </div>
+              <div class="spec-grid">
+                <div class="spec-box">
+                  <div class="spec-k">Rust</div>
+                  <div class="spec-v mono">Cargo.toml · Cargo.lock</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k">TypeScript / Node</div>
+                  <div class="spec-v mono">pnpm-lock.yaml · pnpm-workspace.yaml</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k">Python</div>
+                  <div class="spec-v mono">uv.lock · pyproject.toml</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_fallback">Safety Rule</div>
+                  <div class="spec-v" data-i18n="sp_fallback_v">Global changes → Repo-wide</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="chart-card">
+              <h4 data-i18n="a_bar_t">CI Surface Reduction on Single-Dependency Lockfile Updates</h4>
+              <p class="chart-sub" data-i18n="a_bar_s">
+                Illustrative impact scope on a 20-project polyglot monorepo when one dependency version bumps in a root lockfile:
+              </p>
+              <div class="bar-list">
+                <div class="bar-row">
+                  <div class="bar-meta">
+                    <span class="bar-name" data-i18n="a_b1">Cargo.lock bump affecting 2 Rust projects</span>
+                    <span class="bar-val emerald">2 / 20 projects (10%)</span>
+                  </div>
+                  <div class="bar-track"><div class="bar-fill emerald" style="width: 10%"></div></div>
+                </div>
+                <div class="bar-row">
+                  <div class="bar-meta">
+                    <span class="bar-name" data-i18n="a_b2">pnpm-lock.yaml update affecting 1 web app</span>
+                    <span class="bar-val blue">1 / 20 projects (5%)</span>
+                  </div>
+                  <div class="bar-track"><div class="bar-fill blue" style="width: 5%"></div></div>
+                </div>
+                <div class="bar-row">
+                  <div class="bar-meta">
+                    <span class="bar-name" data-i18n="a_b3">uv.lock update affecting 1 Python service</span>
+                    <span class="bar-val purple">1 / 20 projects (5%)</span>
+                  </div>
+                  <div class="bar-track"><div class="bar-fill purple" style="width: 5%"></div></div>
+                </div>
+                <div class="bar-row">
+                  <div class="bar-meta">
+                    <span class="bar-name" data-i18n="a_b4">Global lockfile / toolchain change (e.g. requires-python)</span>
+                    <span class="bar-val accent">20 / 20 projects (Safe Fallback)</span>
+                  </div>
+                  <div class="bar-track"><div class="bar-fill" style="width: 100%"></div></div>
+                </div>
+              </div>
+              <div class="chart-foot" data-i18n="a_bar_f">
+                <strong>Zero silent misses:</strong> If a root manifest changes <code>[profile.release]</code>, <code>lockfileVersion</code>, <code>requires-python</code>, root importer <code>"."</code>, or fails to parse, <code>repoctl</code> automatically falls back to repo-wide impact.
+              </div>
+            </div>
+
+            <div class="usage-grid">
+              <div class="code-card">
+                <div class="code-head">
+                  <span class="term-title"><span class="term-dots"><span></span><span></span><span></span></span><span data-i18n="u_aff_cli">Affected Analysis &amp; Diagram</span></span>
+                  <button class="copy-btn" type="button" data-copy="code-aff-1" data-i18n="copy">Copy</button>
+                </div>
+                <pre><code id="code-aff-1"># Compute affected projects, tasks, reviewers &amp; risk flags
+repoctl affected \
+  --base origin/main --head HEAD \
+  --tasks check,test,build
+
+# Export Mermaid impact diagram
+repoctl affected --base origin/main --head HEAD --diagram mermaid</code></pre>
+              </div>
+              <div class="code-card">
+                <div class="code-head">
+                  <span class="term-title"><span class="term-dots"><span></span><span></span><span></span></span><span data-i18n="u_aff_pr">PR Impact Summary</span></span>
+                  <button class="copy-btn" type="button" data-copy="code-aff-2" data-i18n="copy">Copy</button>
+                </div>
+                <pre><code id="code-aff-2"># Combine affected graph, risk flags, reviewers &amp; code-size report
+repoctl pr summary \
+  --base origin/main --head HEAD \
+  --format human</code></pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 4: TASKS & CACHE V2 -->
+          <div id="panel-tasks" class="tab-panel">
+            <div class="feature-banner">
+              <div>
+                <h3 data-i18n="t_title">DAG Task Runner &amp; v2 Content-Addressed Cache</h3>
+                <p data-i18n="t_desc">
+                  Tasks execute in dependency order with bounded concurrency, prerequisite artifact chaining, per-command wall-clock timing, and <code>--fail-fast</code> short-circuiting. Version 2 caching stores raw binary artifacts once by BLAKE3 digest under <code>.repoctl/cache/blobs/</code>, keeping metadata tiny and adding full <code>cache status</code> and <code>cache prune</code> maintenance.
+                </p>
+                <div class="feature-pills">
+                  <span class="pill accent">--fail-fast</span>
+                  <span class="pill emerald">v2 Blob Store</span>
+                  <span class="pill blue">Scoped Input Walk</span>
+                  <span class="pill purple">Memoized Probes</span>
+                </div>
+              </div>
+              <div class="spec-grid">
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_blobs">Blob Layout</div>
+                  <div class="spec-v mono">.repoctl/cache/blobs/&lt;blake3&gt;</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_meta">Task Metadata</div>
+                  <div class="spec-v mono">.repoctl/cache/tasks/&lt;key&gt;.json</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_prune">Eviction Policies</div>
+                  <div class="spec-v mono">--max-bytes · --max-age-days · --all</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_rt">Runtime Pool</div>
+                  <div class="spec-v" data-i18n="sp_rt_v">Shared Tokio + Probe Cache</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="usage-grid">
+              <div class="code-card">
+                <div class="code-head">
+                  <span class="term-title"><span class="term-dots"><span></span><span></span><span></span></span><span data-i18n="u_run_cli">Scoped DAG Execution</span></span>
+                  <button class="copy-btn" type="button" data-copy="code-run-1" data-i18n="copy">Copy</button>
+                </div>
+                <pre><code id="code-run-1"># Run affected checks with concurrency and fail-fast
+repoctl run check --affected --concurrency 4 --fail-fast
+
+# Run one project without cache
+repoctl run test --project apps.catalog --no-cache
+
+# Dry-run execution plan
+repoctl run build --affected --dry-run</code></pre>
+              </div>
+              <div class="code-card">
+                <div class="code-head">
+                  <span class="term-title"><span class="term-dots"><span></span><span></span><span></span></span><span data-i18n="u_cache_cli">Cache Inspection &amp; Pruning</span></span>
+                  <button class="copy-btn" type="button" data-copy="code-run-2" data-i18n="copy">Copy</button>
+                </div>
+                <pre><code id="code-run-2"># Inspect task entries, blob count, bytes &amp; orphan blobs
+repoctl cache status
+
+# Preview pruning to 512 MiB or 14 days
+repoctl cache prune --max-bytes 536870912 --max-age-days 14 --dry-run
+
+# Clear all cached entries and blobs
+repoctl cache prune --all</code></pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 5: CODE INSPECTION -->
+          <div id="panel-inspect" class="tab-panel">
+            <div class="feature-banner">
+              <div>
+                <h3 data-i18n="i_title">Tree-Sitter Code-Size Inspection &amp; Top-N Ranking</h3>
+                <p data-i18n="i_desc">
+                  Measure effective lines of code (excluding comments and optional test modules) across Rust, TypeScript/TSX, and Python using <code>tree-sitter 0.27</code>. Parsers are reused per Rayon worker thread and rule overrides are precompiled once. Pass <code>--top N</code> to rank the largest files and functions across the codebase even before thresholds are exceeded.
+                </p>
+                <div class="feature-pills">
+                  <span class="pill accent">tree-sitter 0.27</span>
+                  <span class="pill emerald">Rust · TS/TSX · Python</span>
+                  <span class="pill blue">Thread-Local Parser</span>
+                  <span class="pill purple">--top N Leaderboard</span>
+                </div>
+              </div>
+              <div class="spec-grid">
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_rules_i">Rules</div>
+                  <div class="spec-v mono">file · function · block</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_scopes">Scopes</div>
+                  <div class="spec-v mono">changed · affected · all</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_gate">Exit Gate</div>
+                  <div class="spec-v mono">--fail-on never|warning|error</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_rank">Refactoring Radar</div>
+                  <div class="spec-v mono">--top N (largest[])</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="usage-grid">
+              <div class="code-card">
+                <div class="code-head">
+                  <span class="term-title"><span class="term-dots"><span></span><span></span><span></span></span><span data-i18n="u_ins_cli">Changed Scope &amp; Top-N Ranking</span></span>
+                  <button class="copy-btn" type="button" data-copy="code-ins-1" data-i18n="copy">Copy</button>
+                </div>
+                <pre><code id="code-ins-1"># Gate PR diffs on oversized files/functions
+repoctl inspect size \
+  --scope changed --base origin/main --head HEAD \
+  --fail-on warning
+
+# Surface the top 15 largest files and functions repo-wide
+repoctl inspect size --scope all --top 15</code></pre>
+              </div>
+              <div class="code-card">
+                <div class="code-head">
+                  <span class="term-title"><span class="term-dots"><span></span><span></span><span></span></span><span data-i18n="u_ins_cfg">Path Overrides in repo.yaml</span></span>
+                  <button class="copy-btn" type="button" data-copy="code-ins-2" data-i18n="copy">Copy</button>
+                </div>
+                <pre><code id="code-ins-2">inspection:
+  code_size:
+    enabled: true
+    generated_code: skip
+    overrides:
+      - paths: ["apps/*/src/cli/**"]
+        rules:
+          function: { max_lines: 180 }</code></pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 6: DOCTOR & AI AGENTS -->
+          <div id="panel-doctor" class="tab-panel">
+            <div class="feature-banner">
+              <div>
+                <h3 data-i18n="d_title">Parallel Doctor Gate &amp; Agent-Native Context</h3>
+                <p data-i18n="d_desc">
+                  <code>repoctl doctor</code> pins one <code>RepoSnapshot</code> and one memoized <code>CachingGitProvider</code>, then executes up to 8 read-only checks concurrently. Use <code>--agent</code> for concise edit-focused output, <code>--only</code>/<code>--skip</code> to target fast subsets, <code>context</code> to generate byte-bounded project packs, and <code>skills sync</code> for committed <code>.agents/skills</code> or Clade-neutral skill directories.
+                </p>
+                <div class="feature-pills">
+                  <span class="pill accent">doctor --agent</span>
+                  <span class="pill emerald">--only / --skip</span>
+                  <span class="pill blue">CachingGitProvider</span>
+                  <span class="pill purple">Clade Neutral Skills</span>
+                </div>
+              </div>
+              <div class="spec-grid">
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_sections">Doctor Sections</div>
+                  <div class="spec-v mono">graph · affected · skills · hygiene · codegen · inspect-size · proto · iac</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_ai">Agent Instructions</div>
+                  <div class="spec-v mono">files (AGENTS.md) · clade</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_skills">Skills Mode</div>
+                  <div class="spec-v mono">.agents/skills · ai.skills_root</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k" data-i18n="sp_ctx">Context Pack</div>
+                  <div class="spec-v mono">--max-bytes 65536</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="usage-grid">
+              <div class="code-card">
+                <div class="code-head">
+                  <span class="term-title"><span class="term-dots"><span></span><span></span><span></span></span><span data-i18n="u_doc_cli">Doctor &amp; Section Filtering</span></span>
+                  <button class="copy-btn" type="button" data-copy="code-doc-1" data-i18n="copy">Copy</button>
+                </div>
+                <pre><code id="code-doc-1"># Routine agent hand-off check (edit-only diagnostics)
+repoctl doctor --agent
+
+# Run only fast structural sections
+repoctl doctor --only graph,skills,hygiene
+
+# Run everything except proto and iac
+repoctl doctor --skip proto,iac --base origin/main --head HEAD</code></pre>
+              </div>
+              <div class="code-card">
+                <div class="code-head">
+                  <span class="term-title"><span class="term-dots"><span></span><span></span><span></span></span><span data-i18n="u_ai_cli">AI Context &amp; Skills Sync</span></span>
+                  <button class="copy-btn" type="button" data-copy="code-doc-2" data-i18n="copy">Copy</button>
+                </div>
+                <pre><code id="code-doc-2"># Build a bounded context pack for one project
+repoctl context apps.catalog --include-docs --max-bytes 65536
+
+# Check, diff, or synchronize generated skills
+repoctl skills check
+repoctl skills sync</code></pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 7: CI, ADOPT & OPS -->
+          <div id="panel-ci" class="tab-panel">
+            <div class="feature-banner">
+              <div>
+                <h3 data-i18n="c_title">Executable CI, Bounded Adoption, Proto &amp; Ops</h3>
+                <p data-i18n="c_desc">
+                  Generate GitHub Actions matrices directly from the affected graph, migrate existing polyglot repositories safely with reviewed <code>adopt plan/apply/verify</code> manifests, check Buf protobuf compatibility across consumers, and plan non-mutating IaC previews and operational runbooks.
+                </p>
+                <div class="feature-pills">
+                  <span class="pill accent">GitHub Actions Matrix</span>
+                  <span class="pill emerald">Bounded Adoption</span>
+                  <span class="pill blue">Buf Breaking Checks</span>
+                  <span class="pill purple">Pulumi / TF / OpenTofu</span>
+                </div>
+              </div>
+              <div class="spec-grid">
+                <div class="spec-box">
+                  <div class="spec-k">CI</div>
+                  <div class="spec-v mono">ci matrix · workflow · run-step</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k">Adoption</div>
+                  <div class="spec-v mono">adopt plan · apply · verify</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k">Proto &amp; Codegen</div>
+                  <div class="spec-v mono">proto owners/consumers/check</div>
+                </div>
+                <div class="spec-box">
+                  <div class="spec-k">IaC &amp; Ops</div>
+                  <div class="spec-v mono">iac · ops · provider</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="usage-grid">
+              <div class="code-card">
+                <div class="code-head">
+                  <span class="term-title"><span class="term-dots"><span></span><span></span><span></span></span><span data-i18n="u_ci_cli">CI Matrix &amp; Bounded Adoption</span></span>
+                  <button class="copy-btn" type="button" data-copy="code-ci-1" data-i18n="copy">Copy</button>
+                </div>
+                <pre><code id="code-ci-1"># Emit GitHub Actions matrix JSON for affected tasks
+repoctl ci matrix --tasks check,test,build --format github-actions
+
+# Render .github/workflows/repoctl.yml
+repoctl ci workflow --write
+
+# Plan and verify migrating existing repos into a monorepo
+repoctl adopt plan --source ../legacy-api --dest ./monorepo --output adopt.json
+repoctl adopt verify --plan adopt.json</code></pre>
+              </div>
+              <div class="code-card">
+                <div class="code-head">
+                  <span class="term-title"><span class="term-dots"><span></span><span></span><span></span></span><span data-i18n="u_ops_cli">Proto, IaC &amp; Operations Planning</span></span>
+                  <button class="copy-btn" type="button" data-copy="code-ci-2" data-i18n="copy">Copy</button>
+                </div>
+                <pre><code id="code-ci-2"># Check proto owners, consumers &amp; Buf breaking contract
+repoctl proto owners company.identity.v1
+repoctl proto check --against origin/main
+
+# Build non-mutating staging ops plan &amp; verification checklist
+repoctl ops plan --base origin/main --head HEAD --env staging --output target/repoctl/ops-plan.json
+repoctl ops verify --plan target/repoctl/ops-plan.json</code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== CHAPTER 4: QUICK START ==================== -->
+      <section id="quickstart" class="qs-stage">
+        <div class="wrap">
+          <div class="stage-head">
+            <div class="eyebrow" data-i18n="qs_eyebrow">Quick Start</div>
+            <h2 data-i18n="qs_title">Up and running in one minute.</h2>
+            <p data-i18n="qs_desc">
+              Install the single binary, scaffold your functional layout, and wire up daily verification, caching, and shell completions.
+            </p>
+          </div>
+          <div class="qs-segmented-wrap">
+            <div class="qs-tabs" role="tablist" aria-label="Quick start workflows">
+              <button class="qs-tab active" type="button" data-qs="install" data-i18n="qs_t_install">Install</button>
+              <button class="qs-tab" type="button" data-qs="scaffold" data-i18n="qs_t_scaffold">New Monorepo</button>
+              <button class="qs-tab" type="button" data-qs="daily" data-i18n="qs_t_daily">Daily Checks</button>
+              <button class="qs-tab" type="button" data-qs="cache" data-i18n="qs_t_cache">Cache &amp; CI</button>
+              <button class="qs-tab" type="button" data-qs="manifest" data-i18n="qs_t_manifest">Manifests</button>
+            </div>
+          </div>
+          <div class="qs-terminal-wrap">
+            <div class="code-card">
+              <div class="code-head">
+                <span class="term-title">
+                  <span class="term-dots"><span></span><span></span><span></span></span>
+                  <span id="qsLabel">Install repoctl &amp; Shell Completions</span>
+                </span>
+                <button id="qsCopyBtn" class="copy-btn" type="button" data-i18n="copy">Copy</button>
+              </div>
+              <pre><code id="qsCode"></code></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== CHAPTER 5: ARCHITECTURE ==================== -->
+      <section id="architecture" class="arch-stage">
+        <div class="wrap">
+          <div class="stage-head">
+            <div class="eyebrow" data-i18n="arch_eyebrow">Architecture</div>
+            <h2 data-i18n="arch_title">Clean ports, zero unsafe, built to scale.</h2>
+            <p data-i18n="arch_desc">
+              Six decoupled Rust library crates sit beneath one thin CLI binary so every capability can also be embedded programmatically.
+            </p>
+          </div>
+          <div class="pillar-grid">
+            <article class="pillar-card">
+              <div class="pillar-icon">01</div>
+              <h3 data-i18n="p1_t">Zero-Unsafe Typed Facade</h3>
+              <p data-i18n="p1_d">
+                Every crate enforces <code>#![forbid(unsafe_code)]</code> and validates domain primitives at deserialization boundaries (<code>RepoRelativePath</code>, <code>ProjectName</code>, <code>OwnerHandle</code>) before business logic runs.
+              </p>
+            </article>
+            <article class="pillar-card">
+              <div class="pillar-icon">02</div>
+              <h3 data-i18n="p2_t">Offline-First Bounded Analysis</h3>
+              <p data-i18n="p2_d">
+                Cargo, Node, and Python workspace inspection runs offline with strict file-size, depth, entry-count, and symlink-escape guards — no registry access or package-manager execution required.
+              </p>
+            </article>
+            <article class="pillar-card">
+              <div class="pillar-icon">03</div>
+              <h3 data-i18n="p3_t">Parallel &amp; Memoized Hot Paths</h3>
+              <p data-i18n="p3_d">
+                Parallel <code>walk_named</code> discovery, <code>CargoManifestCache</code>, thread-local <code>tree-sitter</code> parsers, precompiled <code>GlobSet</code> rules, shared Tokio runtime, and <code>CachingGitProvider</code> keep large monorepos responsive.
+              </p>
+            </article>
+            <article class="pillar-card">
+              <div class="pillar-icon">04</div>
+              <h3 data-i18n="p4_t">Agent-Ready Control Plane</h3>
+              <p data-i18n="p4_d">
+                Deterministic JSON reports, edit-only <code>doctor --agent</code> output, bounded project context packs, and clean <code>AGENTS.md</code> or Clade-neutral skill generation keep coding agents inside declared boundaries.
+              </p>
+            </article>
+          </div>
+
+          <div class="workspace-tree-wrap">
+            <div class="code-card">
+              <div class="code-head">
+                <span class="term-title">
+                  <span class="term-dots"><span></span><span></span><span></span></span>
+                  <span data-i18n="ws_title">Cargo Workspace Layout</span>
+                </span>
+                <button class="copy-btn" type="button" data-copy="wsTree" data-i18n="copy">Copy</button>
+              </div>
+              <pre><code id="wsTree">repoctl/
+├── crates/
+│   ├── core/             # Domain models, diagnostics, YAML parser &amp; infrastructure-neutral ports
+│   ├── repoctl-engine/   # Parallel walk_named discovery, offline Cargo/Node/Python inspectors, graph &amp; policies
+│   ├── repoctl-runner/   # Affected engine, Cargo/pnpm/uv lockfile attribution, DAG runner, v2 blob cache, CI/Ops
+│   ├── repoctl-inspect/  # Tree-sitter 0.27 Rust/TS/Python code-size inspector &amp; top-N leaderboard
+│   ├── repoctl-scaffold/ # Repo init, project scaffolding, MiniJinja 3.1 templates &amp; skill sync
+│   └── repoctl/          # Public typed facade (Repoctl), parallel 8-section doctor, adoption &amp; hygiene
+└── apps/
+    └── repoctl-cli/      # Single `repoctl` binary (23 command groups, interactive prompts &amp; shell completions)</code></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="wrap foot-inner">
+        <div data-i18n="foot_desc">MITNC-1.0 License · Pure Rust Graph-Aware Monorepo Control Plane · © 2025–2026 Tyr Chen</div>
+        <div class="foot-links">
+          <a href="https://github.com/tyrchen/repoctl">GitHub</a>
+          <a href="https://github.com/tyrchen/repoctl/releases">Releases</a>
+          <a href="https://github.com/tyrchen/repoctl/blob/master/README.md">README</a>
+          <a href="https://github.com/tyrchen/repoctl/blob/master/README.zh-CN.md">简体中文</a>
+          <a href="https://github.com/tyrchen/repoctl/blob/master/LICENSE">License</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      const QS_SNIPPETS = {
+        install: {
+          en: "Install repoctl & Shell Completions",
+          zh: "安装 repoctl 并配置 Shell 补全",
+          code: `# Install from crates.io
+cargo install repoctl-cli --locked
+
+# Or build from source
+git clone https://github.com/tyrchen/repoctl.git
+cd repoctl
+make install
+
+# Verify version & generate zsh completions
+repoctl --version
+repoctl completions zsh > ~/.zfunc/_repoctl`
+        },
+        scaffold: {
+          en: "Initialize & Scaffold a Functional Monorepo",
+          zh: "初始化功能型 Monorepo 并创建项目",
+          code: `repoctl init --name acme --repo ./acme
+cd acme
+
+repoctl new app catalog \\
+  --stack rust-api,bun-web \\
+  --iac pulumi \\
+  --owner @catalog
+
+repoctl new framework runtime \\
+  --languages rust,typescript \\
+  --facade \\
+  --owner @platform
+
+repoctl new foundation identity \\
+  --clients rust,typescript \\
+  --proto company.identity.v1 \\
+  --owner @identity`
+        },
+        daily: {
+          en: "Routine Validation, Doctor & Code-Size Inspection",
+          zh: "日常校验、Doctor 体检与代码尺寸审查",
+          code: `# Parallel 8-section hand-off gate (edit-focused output)
+repoctl doctor --agent
+repoctl doctor --only graph,skills,hygiene
+
+# Validate boundaries & detect circular project dependencies
+repoctl graph validate
+repoctl explain apps.catalog
+
+# Inspect changed files or rank the top 10 largest items
+repoctl inspect size --scope changed --base origin/main --head HEAD --fail-on warning
+repoctl inspect size --scope all --top 10`
+        },
+        cache: {
+          en: "Affected Tasks, Fail-Fast, Cache v2 & CI Matrix",
+          zh: "受影响任务、失败即停、v2 缓存与 CI 矩阵",
+          code: `# Compute affected projects (Cargo / pnpm / uv lockfile aware)
+repoctl affected --base origin/main --head HEAD --tasks check,test,build
+
+# Execute affected tasks concurrently with fail-fast
+repoctl run check --affected --concurrency 4 --fail-fast
+
+# Manage v2 content-addressed binary blob cache
+repoctl cache status
+repoctl cache prune --max-bytes 536870912 --dry-run
+
+# Emit GitHub Actions matrix JSON
+repoctl ci matrix --tasks check,test,build --format github-actions`
+        },
+        manifest: {
+          en: "Minimal repo.yaml & project.yaml",
+          zh: "精简 repo.yaml 与 project.yaml 示例",
+          code: `# repo.yaml
+schema: company.repo/v1
+name: acme
+layout: functional
+defaults:
+  owner: "@platform"
+ai:
+  agent_skills_root: .agents/skills
+  instructions: files          # or "clade"
+  skills: files                # or "clade" + skills_root
+
+# apps/catalog/project.yaml
+schema: company.project/v1
+name: apps.catalog
+kind: app
+path: apps/catalog
+depends_on: [frameworks.runtime]
+workspaces:
+  - name: api
+    language: rust
+    toolchain: cargo
+    root: api
+    manifest: api/Cargo.toml`
+        }
+      };
+
+      const I18N_ZH = {
+        nav_highlights: "核心亮点",
+        nav_capabilities: "能力展厅",
+        nav_quickstart: "快速开始",
+        nav_arch: "系统架构",
+        hero_kicker: "纯 Rust 2024 · 零 unsafe · 功能型 Monorepo 控制面",
+        hero_title: '一张可验证的依赖图，<span class="hero-accent">统一人类、CI 与 Agent。</span>',
+        hero_lead: "<code>repoctl</code> 将功能型 Monorepo 收敛为同一套离线可验证模型：项目边界、Cargo/pnpm/uv 锁文件归因、v2 内容寻址任务缓存、tree-sitter 代码尺寸审查与 8 模块并行体检门禁。",
+        hero_cta_start: "立即开始",
+        hero_cta_explore: "浏览 23 组命令",
+        hero_cta_gh: "查看 GitHub →",
+        hero_caption: "单一纯 Rust 二进制 · 支持 macOS 与 Linux · 原生 zsh / bash / fish 补全",
+        copy: "复制",
+        kn_eyebrow: "速度与安全兼得",
+        kn_title: "高强度仓库治理，毫秒级本地反馈。",
+        kn_desc: "基于 Rust 2024 构建，全工作区强制 <code>#![forbid(unsafe_code)]</code>。通过并行过滤发现、命令级清单缓存与内容寻址 Blob 缓存，让大型仓库的日常校验依然迅捷。",
+        b1_k: "锁文件感知影响引擎",
+        b1_t: "Cargo、pnpm 与 uv 变更精准归因到受影响项目。",
+        b1_d: "升级单个第三方依赖不再导致全仓 CI 爆炸。<code>repoctl</code> 语义比对根目录锁文件并沿反向依赖传播，仅当全局配置变更时保守回退为全仓影响。",
+        b1_bar1: "repoctl 锁文件精准归因（单依赖升级）",
+        b1_bar1_v: "仅触发实际消费该项目集合",
+        b1_bar2: "传统根锁文件粗粒度通配规则",
+        b1_bar2_v: "100% 全仓项目重建",
+        b2_k: "v2 内容寻址任务缓存",
+        b2_t: "BLAKE3 去重二进制 Blob + 命令行清理。",
+        b2_d: "产物以原始二进制形式原子写入 <code>.repoctl/cache/blobs/</code>，元数据极度轻量，配合依赖子树扫描、探针记忆化与 <code>repoctl cache status / prune</code>。",
+        b3_k: "并行健康体检门禁",
+        b3_t: "一条 <code>doctor --agent</code> 完成交付前把关。",
+        b3_d: "共享同一份 <code>RepoSnapshot</code> 与 <code>CachingGitProvider</code> 并行跑完 8 项只读检查，支持 <code>--only</code> 与 <code>--skip</code> 按需裁剪。",
+        b4_k: "依赖图与策略保障",
+        b4_t: "Tarjan SCC 循环依赖与架构边界拦截。",
+        b4_d: "在合入前自动发现项目级循环依赖、跨 App 引用、框架/基础服务内部泄漏、生成代码手改与悬空任务前置依赖。",
+        b5_k: "统一工程控制面",
+        b5_t: "零 unsafe，单一静态 Rust 二进制。",
+        b5_d: "全命令同时支持人类可读表格与 JSON，内置 Mermaid 拓扑导出、GitHub Actions 矩阵、有界安全迁移与原生 Shell 补全。",
+        hub_eyebrow: "交互式能力展厅",
+        hub_title: "Monorepo 治理所需，一套模型全覆盖。",
+        hub_desc: "切换下方标签页，深入了解 <code>repoctl</code> 的依赖图策略、多语言锁文件归因、v2 缓存、代码尺寸审查、并行体检与 CI/运维能力。",
+        tab_overview: "能力总览",
+        tab_graph: "依赖图与策略",
+        tab_affected: "影响与锁文件",
+        tab_tasks: "任务与 v2 缓存",
+        tab_inspect: "代码尺寸检查",
+        tab_doctor: "体检与 AI 协作",
+        tab_ci: "CI、迁移与运维",
+        th_domain: "能力域",
+        th_cmds: "核心命令",
+        th_highlights: "v0.11.0 关键特性",
+        th_explore: "查看详情",
+        ov_g_s: "发现、依赖边与架构边界",
+        ov_g_d: "并行 <code>walk_named</code> 发现、离线 Cargo/Node/Python 批量缓存、O(N log N) 图去重、Tarjan SCC 循环依赖检测",
+        ov_a_s: "变更范围与 Reviewer 路由",
+        ov_a_d: "基于 merge-base 的 diff、反向依赖传播、Cargo/pnpm/uv 根锁文件精准归因、Mermaid 影响图",
+        ov_t_s: "DAG 调度与本地缓存库",
+        ov_t_d: "<code>--fail-fast</code>、单命令耗时统计、v2 BLAKE3 二进制 Blob 缓存、子树收窄输入哈希、探针记忆化",
+        ov_i_s: "语法感知代码体积治理",
+        ov_i_d: "基于 <code>tree-sitter 0.27</code> 支持 Rust / TS / Python，线程复用解析器、预编译覆写、<code>--top N</code> 排行榜",
+        ov_d_s: "交付前门禁与 Agent 约束",
+        ov_d_d: "8 模块并行体检（<code>--only/--skip/--agent</code>）、共享 <code>CachingGitProvider</code>、精简 <code>AGENTS.md</code> 与 Clade 技能同步",
+        ov_c_s: "流水线、仓库迁移与基础设施",
+        ov_c_d: "可执行 GitHub Actions 矩阵、有界安全迁入、Buf 兼容性校验、无副作用 IaC 与运维计划",
+        ov_s_s: "初始化、模板与补全",
+        ov_s_d: "可运行项目脚手架、MiniJinja 3.1 模板、生成代码保护与 5 种 Shell 补全脚本",
+        btn_inspect: "查看 →",
+        btn_qs: "快速开始 →",
+        g_title: "功能型分层与离线依赖图",
+        g_desc: "<code>DiscoveryService</code> 并行发现全部 <code>project.yaml</code>，完全离线解析 Rust、TypeScript/Node 与 Python 本地清单，不依赖外网或包管理器执行；所有依赖边按 public facade / client 与内部区域自动分类，并通过 Tarjan SCC 拦截项目级循环依赖。",
+        sp_modes: "校验模式",
+        sp_inspectors: "离线扫描器",
+        sp_rules: "内置策略规则",
+        sp_exports: "导出格式",
+        g_svg_title: "功能型 Monorepo 分层与边界模型",
+        g_svg_sub: "合法依赖只能向下穿过声明的 Facade 与 Public Client；跨 App 引用、内部泄漏与项目级循环依赖会在图校验阶段直接拦截。",
+        g_svg_foot: "<strong>确定性保障：</strong><code>CrossAppDependencyRule</code>、<code>FrameworkFacadeOnlyRule</code>、<code>FoundationPublicClientOnlyRule</code>、<code>DependencyCycleRule</code>、<code>GeneratedCodeReadonlyRule</code>、<code>HighRiskIacRule</code> 与 <code>TaskPrerequisiteRule</code> 均在 <code>repoctl graph validate</code> 中统一校验。",
+        u_graph_cli: "图校验与节点解释",
+        u_graph_diag: "循环依赖与边界诊断",
+        a_title: "多语言根锁文件精准归因",
+        a_desc: "在多语言 Monorepo 中，每次依赖升级都会修改根目录锁文件。<code>repoctl</code> 语义解析 <code>Cargo.lock</code>、<code>Cargo.toml</code>、<code>pnpm-lock.yaml</code>、<code>pnpm-workspace.yaml</code>、<code>uv.lock</code> 与根 <code>pyproject.toml</code> 的前后版本，沿反向依赖定位受影响项目；一旦涉及全局配置变化则自动保守回退为全仓受影响。",
+        sp_fallback: "安全策略",
+        sp_fallback_v: "全局变更自动回退全仓",
+        a_bar_t: "单依赖升级场景下的 CI 范围收窄示意",
+        a_bar_s: "以 20 个项目的多语言 Monorepo 为例，修改根目录锁文件中的单个包版本时触发的受影响项目数：",
+        a_b1: "Cargo.lock 更新仅波及 2 个 Rust 项目",
+        a_b2: "pnpm-lock.yaml 更新仅波及 1 个前端应用",
+        a_b3: "uv.lock 更新仅波及 1 个 Python 服务",
+        a_b4: "全局设置变更（如 requires-python / lockfileVersion）",
+        a_bar_f: "<strong>绝不漏检：</strong>只要涉及 <code>[profile.release]</code>、<code>lockfileVersion</code>、<code>requires-python</code>、根 importer <code>\".\"</code> 或无法解析的文件，系统都会保守回退到全仓范围。",
+        u_aff_cli: "受影响分析与影响图",
+        u_aff_pr: "PR 影响面摘要",
+        t_title: "DAG 任务调度与 v2 内容寻址缓存",
+        t_desc: "任务按依赖关系并发调度，支持前置任务产物指纹传递、单命令耗时记录与 <code>--fail-fast</code> 失败即停。v2 缓存将二进制产物按 BLAKE3 哈希去重存储于 <code>.repoctl/cache/blobs/</code>，彻底消除 JSON 字节数组膨胀，并提供完整的 <code>cache status</code> 与 <code>cache prune</code> 维护命令。",
+        sp_blobs: "Blob 存储路径",
+        sp_meta: "元数据路径",
+        sp_prune: "清理策略",
+        sp_rt: "执行运行时",
+        sp_rt_v: "共享 Tokio + 探针缓存",
+        u_run_cli: "受影响任务并发执行",
+        u_cache_cli: "缓存统计与清理",
+        i_title: "Tree-Sitter 代码尺寸审查与 Top-N 排行",
+        i_desc: "基于 <code>tree-sitter 0.27</code> 精确计算 Rust、TypeScript/TSX 与 Python 的有效代码行数（排除注释与可选测试块）。Rayon 工作线程内复用解析器并预编译路径覆写规则；传入 <code>--top N</code> 可在未超限时也主动输出全仓最大的文件与函数排行。",
+        sp_rules_i: "检查维度",
+        sp_scopes: "扫描范围",
+        sp_gate: "门禁退出码",
+        sp_rank: "重构雷达",
+        u_ins_cli: "变更检查与 Top-N 排行",
+        u_ins_cfg: "repo.yaml 路径级覆写配置",
+        d_title: "8 模块并行体检与 Agent 原生协作",
+        d_desc: "<code>repoctl doctor</code> 固定单份 <code>RepoSnapshot</code> 与记忆化 <code>CachingGitProvider</code>，并行执行 8 项只读检查。使用 <code>--agent</code> 仅输出需要修改的诊断，用 <code>--only</code> / <code>--skip</code> 精选子集，并通过 <code>context</code> 生成字节有界的项目上下文包。",
+        sp_sections: "体检模块",
+        sp_ai: "指令文件来源",
+        sp_skills: "技能同步目录",
+        sp_ctx: "上下文预算",
+        u_doc_cli: "并行体检与模块过滤",
+        u_ai_cli: "AI 上下文包与技能同步",
+        c_title: "可执行 CI、有界安全迁入、Proto 与运维",
+        c_desc: "直接由受影响图生成 GitHub Actions 矩阵与工作流，通过可评审的 <code>adopt plan/apply/verify</code> 将既有仓库安全迁入功能型 Monorepo，集成真实 Buf 破坏性变更检测，以及无副作用的 IaC 预览与运维对账。",
+        u_ci_cli: "CI 矩阵与有界安全迁移",
+        u_ops_cli: "Proto、IaC 与运维计划",
+        qs_eyebrow: "快速开始",
+        qs_title: "一分钟接入功能型 Monorepo。",
+        qs_desc: "安装单一二进制，初始化目录结构，立即体验受影响分析、v2 缓存与 Shell 补全。",
+        qs_t_install: "安装",
+        qs_t_scaffold: "新建仓库",
+        qs_t_daily: "日常体检",
+        qs_t_cache: "缓存与 CI",
+        qs_t_manifest: "清单示例",
+        arch_eyebrow: "系统架构",
+        arch_title: "清晰分层、零 unsafe、为大型仓库而生。",
+        arch_desc: "6 个职责单一的 Rust 核心库支撑 1 个轻量 CLI 二进制，全部能力均可作为强类型库直接嵌入其他工具。",
+        p1_t: "零 unsafe 强类型 Facade",
+        p1_d: "全工作区强制 <code>#![forbid(unsafe_code)]</code>，所有领域原语（<code>RepoRelativePath</code>、<code>ProjectName</code>、<code>OwnerHandle</code>）在反序列化边界完成校验。",
+        p2_t: "离线优先的有界安全分析",
+        p2_d: "Cargo、Node 与 Python 依赖发现完全离线执行，内置文件大小、目录深度、条目数与符号链接逃逸防线。",
+        p3_t: "并行化与记忆化热路径",
+        p3_d: "并行 <code>walk_named</code> 发现、<code>CargoManifestCache</code>、线程复用 <code>tree-sitter</code> 解析器、预编译 <code>GlobSet</code>、共享 Tokio 运行时与 <code>CachingGitProvider</code> 让大仓依然流畅。",
+        p4_t: "面向 AI Agent 的工程控制面",
+        p4_d: "确定性 JSON 输出、聚焦修改的 <code>doctor --agent</code>、有界项目上下文包，以及干净的 <code>AGENTS.md</code> 或 Clade 中性技能同步。",
+        ws_title: "Cargo 工作区结构",
+        foot_desc: "MITNC-1.0 开源许可 · 纯 Rust 功能型 Monorepo 图感知控制面 · © 2025–2026 Tyr Chen"
+      };
+
+      const SVG_ZH = {
+        svg_app_sub: "业务应用层",
+        svg_app_sub2: "业务应用层",
+        svg_tool_sub: "内部工程工具",
+        svg_fw_sub: "公开 Facade（内部实现私有）",
+        svg_fd_sub: "公开 Client + 自有契约",
+        svg_ci_sub: "源契约与共享基础设施",
+        svg_scc_badge: "Tarjan SCC：零循环依赖"
+      };
+
+      let lang = "en";
+      let activeQs = "install";
+      const enCache = {};
+      const svgEnCache = {};
+
+      document.querySelectorAll("[data-i18n]").forEach((el) => {
+        enCache[el.dataset.i18n] = el.innerHTML;
+      });
+      document.querySelectorAll("[data-i18n-svg]").forEach((el) => {
+        svgEnCache[el.dataset.i18nSvg] = el.textContent;
+      });
+
+      function renderQs() {
+        const item = QS_SNIPPETS[activeQs];
+        document.getElementById("qsLabel").textContent = item[lang];
+        document.getElementById("qsCode").textContent = item.code;
+        document.querySelectorAll(".qs-tab").forEach((b) => {
+          b.classList.toggle("active", b.dataset.qs === activeQs);
+        });
+      }
+
+      function applyLang(nextLang) {
+        lang = nextLang;
+        document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+        document.getElementById("langBtn").textContent = lang === "zh" ? "EN" : "中文";
+        document.querySelectorAll("[data-i18n]").forEach((el) => {
+          const key = el.dataset.i18n;
+          if (lang === "zh" && I18N_ZH[key]) {
+            el.innerHTML = I18N_ZH[key];
+          } else if (enCache[key] !== undefined) {
+            el.innerHTML = enCache[key];
+          }
+        });
+        document.querySelectorAll("[data-i18n-svg]").forEach((el) => {
+          const key = el.dataset.i18nSvg;
+          el.textContent = lang === "zh" && SVG_ZH[key] ? SVG_ZH[key] : svgEnCache[key];
+        });
+        renderQs();
+        updateThemeBtn();
+        try { localStorage.setItem("repoctl_pages_lang", lang); } catch {}
+      }
+
+      function updateThemeBtn() {
+        const isDark = document.documentElement.classList.contains("dark");
+        const btn = document.getElementById("themeBtn");
+        btn.textContent = lang === "zh" ? (isDark ? "浅色" : "深色") : (isDark ? "Light" : "Dark");
+      }
+
+      function selectTab(tabId, scrollIntoView, animate = true) {
+        const panel = document.getElementById("panel-" + tabId);
+        if (!panel) return;
+        document.querySelectorAll(".hub-tab").forEach((btn) => {
+          const on = btn.dataset.tab === tabId;
+          btn.classList.toggle("active", on);
+          btn.setAttribute("aria-selected", on ? "true" : "false");
+        });
+        document.querySelectorAll(".tab-panel").forEach((p) => {
+          const on = p.id === "panel-" + tabId;
+          p.classList.toggle("active", on);
+          p.classList.toggle("animate-in", on && animate);
+        });
+        try { history.replaceState(null, "", "#tab=" + tabId); } catch {}
+        if (scrollIntoView) {
+          document.getElementById("capabilities").scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      }
+
+      document.querySelectorAll(".hub-tab").forEach((btn) => {
+        btn.addEventListener("click", () => selectTab(btn.dataset.tab, false));
+      });
+      document.querySelectorAll("[data-jump]").forEach((btn) => {
+        btn.addEventListener("click", () => selectTab(btn.dataset.jump, true));
+      });
+      document.querySelectorAll(".qs-tab").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activeQs = btn.dataset.qs;
+          renderQs();
+        });
+      });
+
+      function copyText(text, btn) {
+        const doneLabel = lang === "zh" ? "已复制" : "Copied";
+        const origLabel = lang === "zh" ? "复制" : "Copy";
+        navigator.clipboard?.writeText(text.trim()).then(() => {
+          btn.textContent = doneLabel;
+          setTimeout(() => { btn.textContent = origLabel; }, 1400);
+        });
+      }
+
+      document.querySelectorAll("[data-copy]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const el = document.getElementById(btn.dataset.copy);
+          if (el) copyText(el.textContent, btn);
+        });
+      });
+      document.getElementById("qsCopyBtn").addEventListener("click", (e) => {
+        copyText(document.getElementById("qsCode").textContent, e.currentTarget);
+      });
+
+      document.getElementById("langBtn").addEventListener("click", () => {
+        applyLang(lang === "en" ? "zh" : "en");
+      });
+      document.getElementById("themeBtn").addEventListener("click", () => {
+        const nextDark = !document.documentElement.classList.contains("dark");
+        document.documentElement.classList.toggle("dark", nextDark);
+        try { localStorage.setItem("repoctl_pages_theme", nextDark ? "dark" : "light"); } catch {}
+        updateThemeBtn();
+      });
+
+      try {
+        const params = new URLSearchParams(location.search);
+        const qLang = params.get("lang");
+        const savedLang = localStorage.getItem("repoctl_pages_lang");
+        if (qLang === "zh" || (!qLang && (savedLang === "zh" || (!savedLang && navigator.language.toLowerCase().startsWith("zh"))))) {
+          applyLang("zh");
+        } else {
+          renderQs();
+          updateThemeBtn();
+        }
+      } catch {
+        renderQs();
+        updateThemeBtn();
+      }
+
+      const hashMatch = location.hash.match(/^#tab=([a-z0-9-]+)$/i);
+      if (hashMatch) {
+        selectTab(hashMatch[1], false, false);
+      }
+    </script>
+  </body>
+</html>

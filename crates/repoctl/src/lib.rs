@@ -194,6 +194,22 @@ impl Repoctl {
         self.runner.run_tasks(&request)
     }
 
+    /// Inspects local task cache statistics.
+    pub fn cache_status(
+        &self,
+        request: CacheStatusRequest,
+    ) -> Result<CacheStatusReport, RepoctlError> {
+        self.runner.cache_status(&request)
+    }
+
+    /// Prunes local task cache entries and unreferenced blobs.
+    pub fn cache_prune(
+        &self,
+        request: CachePruneRequest,
+    ) -> Result<CachePruneReport, RepoctlError> {
+        self.runner.cache_prune(&request)
+    }
+
     /// Executes a selected CI task with optional explicit dependency installation.
     ///
     /// ```no_run
@@ -388,6 +404,7 @@ impl Repoctl {
             languages: Vec::new(),
             rules: Vec::new(),
             fail_on: InspectionFailOn::Never,
+            top: None,
         })?;
         append_code_size_pr_section(&mut summary, &inspection);
         Ok(summary)
@@ -454,6 +471,23 @@ impl Repoctl {
             request.tasks.clone()
         };
 
+        let selected_sections = match resolve_doctor_sections(&request.only, &request.skip) {
+            Ok(sections) => sections,
+            Err(diagnostic) => {
+                return DoctorReport {
+                    status: DoctorStatus::Blocked,
+                    command_succeeded: false,
+                    has_errors: true,
+                    sections: vec![DoctorSection {
+                        name: "doctor".to_string(),
+                        status: DoctorStatus::Blocked,
+                        summary: "invalid doctor section filter".to_string(),
+                        diagnostics: vec![diagnostic],
+                    }],
+                };
+            }
+        };
+
         if let Err(error) = locate_repo_path(repo.as_deref()) {
             let diagnostics = diagnostics_from_error(error);
             return DoctorReport {
@@ -482,7 +516,8 @@ impl Repoctl {
             }
         };
         let scoped = self.with_snapshot(snapshot);
-        let sections = scoped.run_doctor_sections(repo, base, head, changed_files, tasks);
+        let sections =
+            scoped.run_doctor_sections(repo, base, head, changed_files, tasks, &selected_sections);
 
         let has_blocked = sections
             .iter()
@@ -513,9 +548,12 @@ impl Repoctl {
 
     fn with_snapshot(&self, snapshot: Arc<RepoSnapshot>) -> Self {
         let engine = RepoctlEngine::from_snapshot(snapshot);
+        let git = Arc::new(repoctl_runner::CachingGitProvider::new(Arc::new(
+            repoctl_runner::LocalGitProvider,
+        )));
         let runner = RunnerService::new(
             engine.clone(),
-            Arc::new(repoctl_runner::LocalGitProvider),
+            git,
             Arc::new(repoctl_runner::LocalProcessRunner),
         );
         Self {
@@ -540,78 +578,65 @@ impl Repoctl {
         head: Option<String>,
         changed_files: Vec<RepoRelativePath>,
         tasks: Vec<TaskName>,
+        selected: &[&'static str],
     ) -> Vec<DoctorSection> {
         thread::scope(|scope| {
-            let handles = vec![
-                (
-                    "graph",
-                    scope.spawn({
+            let mut handles = Vec::with_capacity(selected.len());
+            for &name in selected {
+                let handle = match name {
+                    "graph" => scope.spawn({
                         let repo = repo.clone();
                         let changed_files = changed_files.clone();
                         move || self.doctor_graph_section(repo, changed_files)
                     }),
-                ),
-                (
-                    "affected",
-                    scope.spawn({
+                    "affected" => scope.spawn({
                         let repo = repo.clone();
                         let base = base.clone();
                         let head = head.clone();
                         let changed_files = changed_files.clone();
+                        let tasks = tasks.clone();
                         move || self.doctor_affected_section(repo, base, head, changed_files, tasks)
                     }),
-                ),
-                (
-                    "skills",
-                    scope.spawn({
+                    "skills" => scope.spawn({
                         let repo = repo.clone();
                         move || self.doctor_skills_section(repo)
                     }),
-                ),
-                (
-                    "hygiene",
-                    scope.spawn({
+                    "hygiene" => scope.spawn({
                         let repo = repo.clone();
                         move || self.doctor_hygiene_section(repo)
                     }),
-                ),
-                (
-                    "codegen",
-                    scope.spawn({
+                    "codegen" => scope.spawn({
                         let repo = repo.clone();
                         let base = base.clone();
                         let head = head.clone();
                         let changed_files = changed_files.clone();
                         move || self.doctor_codegen_section(repo, base, head, changed_files)
                     }),
-                ),
-                (
-                    "inspect-size",
-                    scope.spawn({
+                    "inspect-size" => scope.spawn({
                         let repo = repo.clone();
                         let base = base.clone();
                         let head = head.clone();
                         let changed_files = changed_files.clone();
                         move || self.doctor_inspect_size_section(repo, base, head, changed_files)
                     }),
-                ),
-                (
-                    "proto",
-                    scope.spawn({
+                    "proto" => scope.spawn({
                         let repo = repo.clone();
                         let base = base.clone();
                         let head = head.clone();
                         let changed_files = changed_files.clone();
                         move || self.doctor_proto_section(repo, base, head, changed_files)
                     }),
-                ),
-                (
-                    "iac",
-                    scope.spawn({
+                    "iac" => scope.spawn({
+                        let repo = repo.clone();
+                        let base = base.clone();
+                        let head = head.clone();
+                        let changed_files = changed_files.clone();
                         move || self.doctor_iac_section(repo, base, head, changed_files)
                     }),
-                ),
-            ];
+                    _ => continue,
+                };
+                handles.push((name, handle));
+            }
 
             handles
                 .into_iter()
@@ -751,6 +776,7 @@ impl Repoctl {
                 languages: Vec::new(),
                 rules: Vec::new(),
                 fail_on: InspectionFailOn::Never,
+                top: None,
             })
             .map(|report| {
                 let mut diagnostics = report.diagnostics;
@@ -911,6 +937,43 @@ fn structural_discovery() -> DiscoveryService {
         Arc::new(repoctl_core::YamlManifestParser),
         Arc::new(DefaultGraphBuilder::new(Vec::new())),
     )
+}
+
+const DOCTOR_SECTIONS: [&str; 8] = [
+    "graph",
+    "affected",
+    "skills",
+    "hygiene",
+    "codegen",
+    "inspect-size",
+    "proto",
+    "iac",
+];
+
+fn resolve_doctor_sections(
+    only: &[String],
+    skip: &[String],
+) -> Result<Vec<&'static str>, Diagnostic> {
+    for name in only.iter().chain(skip.iter()) {
+        if !DOCTOR_SECTIONS.contains(&name.as_str()) {
+            return Err(Diagnostic::error(
+                "doctor.section.unknown",
+                format!("unknown doctor section `{name}`"),
+            )
+            .with_help(format!(
+                "valid doctor sections: {}",
+                DOCTOR_SECTIONS.join(", ")
+            )));
+        }
+    }
+    let sections = DOCTOR_SECTIONS
+        .into_iter()
+        .filter(|name| {
+            (only.is_empty() || only.iter().any(|allowed| allowed == name))
+                && !skip.iter().any(|skipped| skipped == name)
+        })
+        .collect::<Vec<_>>();
+    Ok(sections)
 }
 
 fn default_doctor_tasks() -> Vec<TaskName> {
@@ -1192,11 +1255,9 @@ mod tests {
 
         let report = facade.doctor(DoctorRequest {
             repo: Some(temp.path().to_path_buf()),
-            base: None,
-            head: None,
             changed_files: vec![RepoRelativePath::new("apps/catalog/src.rs").expect("path")],
-            tasks: Vec::new(),
             agent: true,
+            ..DoctorRequest::default()
         });
 
         assert!(report.command_succeeded);
@@ -1247,11 +1308,8 @@ mod tests {
 
         let report = facade.doctor(DoctorRequest {
             repo: Some(temp.path().to_path_buf()),
-            base: None,
-            head: None,
-            changed_files: Vec::new(),
-            tasks: Vec::new(),
             agent: true,
+            ..DoctorRequest::default()
         });
 
         let hygiene = report
@@ -1263,6 +1321,57 @@ mod tests {
     }
 
     #[test]
+    fn test_should_filter_doctor_sections_with_only_and_skip() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        write_fixture(temp.path(), None);
+        let facade = Repoctl::with_default_adapters().expect("facade");
+
+        let only_report = facade.doctor(DoctorRequest {
+            repo: Some(temp.path().to_path_buf()),
+            only: vec!["graph".to_string(), "hygiene".to_string()],
+            ..DoctorRequest::default()
+        });
+        assert!(only_report.command_succeeded);
+        assert_eq!(
+            only_report
+                .sections
+                .iter()
+                .map(|section| section.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["graph", "hygiene"]
+        );
+
+        let skip_report = facade.doctor(DoctorRequest {
+            repo: Some(temp.path().to_path_buf()),
+            only: vec!["graph".to_string(), "hygiene".to_string()],
+            skip: vec!["hygiene".to_string()],
+            ..DoctorRequest::default()
+        });
+        assert_eq!(
+            skip_report
+                .sections
+                .iter()
+                .map(|section| section.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["graph"]
+        );
+
+        let unknown = facade.doctor(DoctorRequest {
+            repo: Some(temp.path().to_path_buf()),
+            only: vec!["nonexistent".to_string()],
+            ..DoctorRequest::default()
+        });
+        assert!(!unknown.command_succeeded);
+        assert_eq!(unknown.status, DoctorStatus::Blocked);
+        assert!(
+            unknown.sections[0]
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code.as_ref() == "doctor.section.unknown")
+        );
+    }
+
+    #[test]
     fn test_should_skip_doctor_code_size_without_change_context() {
         let temp = tempfile::tempdir().expect("tempdir");
         write_fixture(temp.path(), None);
@@ -1270,11 +1379,8 @@ mod tests {
 
         let report = facade.doctor(DoctorRequest {
             repo: Some(temp.path().to_path_buf()),
-            base: None,
-            head: None,
-            changed_files: Vec::new(),
-            tasks: Vec::new(),
             agent: true,
+            ..DoctorRequest::default()
         });
 
         let inspect_size = report
@@ -1294,11 +1400,8 @@ mod tests {
 
         let report = facade.doctor(DoctorRequest {
             repo: Some(temp.path().to_path_buf()),
-            base: None,
-            head: None,
-            changed_files: Vec::new(),
-            tasks: Vec::new(),
             agent: true,
+            ..DoctorRequest::default()
         });
 
         assert!(!report.command_succeeded);

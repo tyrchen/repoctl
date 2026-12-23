@@ -8,23 +8,25 @@
 //! Syntax-aware code-size inspection for repoctl.
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     fs,
     num::NonZeroU32,
     path::{Path, PathBuf},
     process::Command,
+    sync::Mutex,
     time::Instant,
 };
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use ignore::{DirEntry, WalkBuilder};
+use ignore::{DirEntry, WalkBuilder, WalkState};
 use memchr::memchr_iter;
 use rayon::prelude::*;
 use repoctl_core::{
     AffectedRequest, CodeLanguage, CodeSizeConfig, CodeSizeFinding, CodeSizeInspectionReport,
-    CodeSizeInspectionRequest, CodeSizeInspectionSummary, CodeSizeResolvedConfigSummary,
-    CodeSizeRuleConfig, CodeSizeRuleConfigPatch, CodeSizeRuleKind, CodeSizeScope,
-    CodeSizeSkippedReason, Diagnostic, DiscoverRequest, GeneratedCodeInspectionMode,
+    CodeSizeInspectionRequest, CodeSizeInspectionSummary, CodeSizeOverride, CodeSizeRankEntry,
+    CodeSizeResolvedConfigSummary, CodeSizeRuleConfig, CodeSizeRuleConfigPatch, CodeSizeRuleKind,
+    CodeSizeScope, CodeSizeSkippedReason, Diagnostic, DiscoverRequest, GeneratedCodeInspectionMode,
     ProjectManifest, RepoGlob, RepoRelativePath, RepoRoot, RepoSnapshot, RepoctlError,
 };
 use repoctl_engine::RepoctlEngine;
@@ -106,6 +108,7 @@ impl InspectorService {
                 &config,
                 CodeSizeInspectionSummary::default(),
                 Vec::new(),
+                Vec::new(),
                 diagnostics,
                 skipped,
                 started,
@@ -150,28 +153,42 @@ impl InspectorService {
                     ..CodeSizeInspectionSummary::default()
                 },
                 Vec::new(),
+                Vec::new(),
                 diagnostics,
                 skipped,
                 started,
             ));
         }
 
+        let compiled_overrides = compile_overrides(&config)?;
         let scan_results = filtered
             .par_iter()
-            .map(|file| scan_file(file, request, &snapshot, &config))
+            .map_init(Parser::new, |parser, file| {
+                scan_file(
+                    file,
+                    parser,
+                    request,
+                    &snapshot,
+                    &config,
+                    &compiled_overrides,
+                )
+            })
             .collect::<Vec<_>>();
 
         let mut findings = Vec::new();
+        let mut largest = Vec::new();
         let mut files_scanned = 0_u64;
         let mut files_errored = 0_u64;
         for result in scan_results {
             match result {
                 ScanResult::Scanned {
                     findings: file_findings,
+                    ranks: file_ranks,
                     diagnostics: file_diagnostics,
                 } => {
                     files_scanned += 1;
                     findings.extend(file_findings);
+                    largest.extend(file_ranks);
                     diagnostics.extend(file_diagnostics);
                 }
                 ScanResult::Skipped { reason } => increment_skip(&mut skipped, &reason),
@@ -183,6 +200,12 @@ impl InspectorService {
             }
         }
         sort_findings(&mut findings);
+        if let Some(limit) = request.top {
+            sort_ranks(&mut largest);
+            largest.truncate(limit.get() as usize);
+        } else {
+            largest.clear();
+        }
         let files_with_findings = findings
             .iter()
             .map(|finding| finding.path.clone())
@@ -202,6 +225,7 @@ impl InspectorService {
                 duration_millis: 0,
             },
             findings,
+            largest,
             diagnostics,
             skipped,
             started,
@@ -289,6 +313,7 @@ struct SelectedSourceFile {
 enum ScanResult {
     Scanned {
         findings: Vec<CodeSizeFinding>,
+        ranks: Vec<CodeSizeRankEntry>,
         diagnostics: Vec<Diagnostic>,
     },
     Skipped {
@@ -319,12 +344,20 @@ enum SyntaxSpanKind {
     Test,
 }
 
+#[derive(Debug)]
+struct CompiledOverride<'a> {
+    paths: GlobSet,
+    config: &'a CodeSizeOverride,
+}
+
 #[allow(clippy::too_many_lines)]
 fn scan_file(
     file: &SelectedSourceFile,
+    parser: &mut Parser,
     request: &CodeSizeInspectionRequest,
     snapshot: &RepoSnapshot,
     config: &CodeSizeConfig,
+    compiled_overrides: &[CompiledOverride<'_>],
 ) -> ScanResult {
     let metadata = match fs::metadata(&file.absolute) {
         Ok(metadata) => metadata,
@@ -372,7 +405,6 @@ fn scan_file(
         }
     };
     let test_path = is_test_path(&file.path, file.language);
-    let mut parser = Parser::new();
     if let Err(source) = parser.set_language(&tree_sitter_language(file.language, &file.path)) {
         return ScanResult::Errored {
             diagnostic: Diagnostic::warning(
@@ -384,7 +416,7 @@ fn scan_file(
         };
     }
     let tree = if file.language == CodeLanguage::TypeScript {
-        typescript::parse(&mut parser, &bytes)
+        typescript::parse(parser, &bytes)
     } else {
         parser.parse(&bytes, None)
     };
@@ -418,11 +450,12 @@ fn scan_file(
             .with_path(file.path.to_string()),
         );
     }
-    let findings = evaluate_rules(RuleEvaluation {
+    let (findings, ranks) = evaluate_rules(RuleEvaluation {
         file,
         request,
         snapshot,
         config,
+        compiled_overrides,
         bytes: &bytes,
         line_index: &line_index,
         test_path,
@@ -431,6 +464,7 @@ fn scan_file(
     });
     ScanResult::Scanned {
         findings,
+        ranks,
         diagnostics,
     }
 }
@@ -441,6 +475,7 @@ struct RuleEvaluation<'a> {
     request: &'a CodeSizeInspectionRequest,
     snapshot: &'a RepoSnapshot,
     config: &'a CodeSizeConfig,
+    compiled_overrides: &'a [CompiledOverride<'a>],
     bytes: &'a [u8],
     line_index: &'a LineIndex,
     test_path: bool,
@@ -448,29 +483,50 @@ struct RuleEvaluation<'a> {
     spans: &'a [SyntaxSpan],
 }
 
-fn evaluate_rules(input: RuleEvaluation<'_>) -> Vec<CodeSizeFinding> {
+fn evaluate_rules(input: RuleEvaluation<'_>) -> (Vec<CodeSizeFinding>, Vec<CodeSizeRankEntry>) {
     let mut findings = Vec::new();
+    let mut ranks = Vec::new();
+    let collect_ranks = input.request.top.is_some();
     let rule_filter = input.request.rules.iter().copied().collect::<BTreeSet<_>>();
     let project = project_for_path(input.snapshot, &input.file.path);
-    if rule_requested(&rule_filter, CodeSizeRuleKind::File) {
-        let rule = resolved_rule(input.config, &input.file.path, CodeSizeRuleKind::File);
-        if rule.enabled && (rule.include_tests || !input.test_path) {
-            let excluded = input
-                .spans
-                .iter()
-                .filter(|span| {
-                    span.kind == SyntaxSpanKind::Comment
-                        || (!rule.include_tests && span.kind == SyntaxSpanKind::Test)
-                })
-                .map(|span| (span.start_byte, span.end_byte))
-                .collect::<Vec<_>>();
-            if let Some(effective_lines) = effective_lines(input.bytes, &excluded)
-                && effective_lines > rule.max_lines.get()
-            {
-                let measured = nonzero_u32(effective_lines);
+    let file_rule = resolved_rule(
+        input.config,
+        input.compiled_overrides,
+        &input.file.path,
+        CodeSizeRuleKind::File,
+    );
+    if rule_requested(&rule_filter, CodeSizeRuleKind::File)
+        && file_rule.enabled
+        && (file_rule.include_tests || !input.test_path)
+    {
+        let excluded = input
+            .spans
+            .iter()
+            .filter(|span| {
+                span.kind == SyntaxSpanKind::Comment
+                    || (!file_rule.include_tests && span.kind == SyntaxSpanKind::Test)
+            })
+            .map(|span| (span.start_byte, span.end_byte))
+            .collect::<Vec<_>>();
+        if let Some(effective_lines) = effective_lines(input.bytes, &excluded) {
+            let measured = nonzero_u32(effective_lines);
+            if collect_ranks && effective_lines > 0 {
+                ranks.push(CodeSizeRankEntry {
+                    rule: CodeSizeRuleKind::File,
+                    path: input.file.path.clone(),
+                    project: project.clone(),
+                    language: input.file.language,
+                    symbol: None,
+                    start_line: NonZeroU32::MIN,
+                    end_line: nonzero_u32(input.line_index.physical_lines),
+                    measured_lines: measured,
+                    limit: file_rule.max_lines,
+                });
+            }
+            if effective_lines > file_rule.max_lines.get() {
                 findings.push(CodeSizeFinding {
                     rule: CodeSizeRuleKind::File,
-                    severity: rule.severity.clone(),
+                    severity: file_rule.severity.clone(),
                     path: input.file.path.clone(),
                     project: project.clone(),
                     language: input.file.language,
@@ -480,36 +536,63 @@ fn evaluate_rules(input: RuleEvaluation<'_>) -> Vec<CodeSizeFinding> {
                     end_line: nonzero_u32(input.line_index.physical_lines),
                     measured_lines: measured,
                     physical_lines: Some(nonzero_u32(input.line_index.physical_lines)),
-                    limit: rule.max_lines,
+                    limit: file_rule.max_lines,
                     message: format!(
                         "file has {effective_lines} effective LOC, limit {}",
-                        rule.max_lines
+                        file_rule.max_lines
                     ),
                 });
             }
         }
     }
     if input.has_error {
-        return findings;
+        return (findings, ranks);
     }
+    let function_rule = resolved_rule(
+        input.config,
+        input.compiled_overrides,
+        &input.file.path,
+        CodeSizeRuleKind::Function,
+    );
+    let block_rule = resolved_rule(
+        input.config,
+        input.compiled_overrides,
+        &input.file.path,
+        CodeSizeRuleKind::Block,
+    );
+    let test_ranges = input
+        .spans
+        .iter()
+        .filter(|span| span.kind == SyntaxSpanKind::Test)
+        .map(|span| (span.start_byte, span.end_byte))
+        .collect::<Vec<_>>();
     for span in input.spans {
-        let rule_kind = match span.kind {
-            SyntaxSpanKind::Function => CodeSizeRuleKind::Function,
-            SyntaxSpanKind::Block => CodeSizeRuleKind::Block,
+        let (rule_kind, rule) = match span.kind {
+            SyntaxSpanKind::Function => (CodeSizeRuleKind::Function, &function_rule),
+            SyntaxSpanKind::Block => (CodeSizeRuleKind::Block, &block_rule),
             SyntaxSpanKind::Comment | SyntaxSpanKind::Test => continue,
         };
-        if !rule_requested(&rule_filter, rule_kind) {
+        if !rule_requested(&rule_filter, rule_kind) || !rule.enabled {
             continue;
         }
-        let rule = resolved_rule(input.config, &input.file.path, rule_kind);
-        if !rule.enabled {
-            continue;
-        }
-        let in_test = input.test_path || contained_in_test_range(span, input.spans);
+        let in_test = input.test_path || contained_in_test_range(span, &test_ranges);
         if in_test && !rule.include_tests {
             continue;
         }
         let measured = span.end_line.get().saturating_sub(span.start_line.get()) + 1;
+        if collect_ranks && rule_kind == CodeSizeRuleKind::Function {
+            ranks.push(CodeSizeRankEntry {
+                rule: rule_kind,
+                path: input.file.path.clone(),
+                project: project.clone(),
+                language: input.file.language,
+                symbol: span.symbol.clone(),
+                start_line: span.start_line,
+                end_line: span.end_line,
+                measured_lines: nonzero_u32(measured),
+                limit: rule.max_lines,
+            });
+        }
         if measured <= rule.max_lines.get() {
             continue;
         }
@@ -526,10 +609,10 @@ fn evaluate_rules(input: RuleEvaluation<'_>) -> Vec<CodeSizeFinding> {
             measured_lines: nonzero_u32(measured),
             physical_lines: None,
             limit: rule.max_lines,
-            message: finding_message(rule_kind, span, measured, &rule),
+            message: finding_message(rule_kind, span, measured, rule),
         });
     }
-    findings
+    (findings, ranks)
 }
 
 fn collect_spans(
@@ -902,7 +985,8 @@ fn walk_roots(
     root: &RepoRoot,
     prefixes: &[RepoRelativePath],
 ) -> Result<Vec<RepoRelativePath>, RepoctlError> {
-    let mut files = Vec::new();
+    let files = Mutex::new(Vec::new());
+    let first_error = Mutex::new(None::<RepoctlError>);
     for prefix in prefixes {
         let start = root.join(prefix);
         if !start.exists() {
@@ -916,23 +1000,58 @@ fn walk_roots(
             .git_exclude(true)
             .git_global(true)
             .filter_entry(|entry| !is_excluded_entry(entry));
-        for entry in builder.build() {
-            let entry = entry.map_err(|error| {
-                RepoctlError::Environment(format!("failed to walk repository: {error}"))
-            })?;
-            if !entry
-                .file_type()
-                .is_some_and(|file_type| file_type.is_file())
-            {
-                continue;
-            }
-            let relative = strip_repo_prefix(root, entry.path())?;
-            if is_heavy_path(&relative) {
-                continue;
-            }
-            files.push(relative);
+        builder.build_parallel().run(|| {
+            let files = &files;
+            let first_error = &first_error;
+            Box::new(move |entry| {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        if let Ok(mut guard) = first_error.lock()
+                            && guard.is_none()
+                        {
+                            *guard = Some(RepoctlError::Environment(format!(
+                                "failed to walk repository: {error}"
+                            )));
+                        }
+                        return WalkState::Quit;
+                    }
+                };
+                if !entry
+                    .file_type()
+                    .is_some_and(|file_type| file_type.is_file())
+                {
+                    return WalkState::Continue;
+                }
+                let relative = match strip_repo_prefix(root, entry.path()) {
+                    Ok(relative) => relative,
+                    Err(error) => {
+                        if let Ok(mut guard) = first_error.lock()
+                            && guard.is_none()
+                        {
+                            *guard = Some(error);
+                        }
+                        return WalkState::Quit;
+                    }
+                };
+                if is_heavy_path(&relative) {
+                    return WalkState::Continue;
+                }
+                if let Ok(mut guard) = files.lock() {
+                    guard.push(relative);
+                }
+                WalkState::Continue
+            })
+        });
+        if let Ok(mut guard) = first_error.lock()
+            && let Some(error) = guard.take()
+        {
+            return Err(error);
         }
     }
+    let mut files = files
+        .into_inner()
+        .map_err(|_| RepoctlError::Internal("walk results lock poisoned".to_string()))?;
     files.sort();
     files.dedup();
     Ok(files)
@@ -1019,16 +1138,30 @@ fn project_generated_pattern(project: &ProjectManifest, glob: &RepoGlob) -> Stri
     }
 }
 
+fn compile_overrides(config: &CodeSizeConfig) -> Result<Vec<CompiledOverride<'_>>, RepoctlError> {
+    config
+        .overrides
+        .iter()
+        .map(|override_config| {
+            Ok(CompiledOverride {
+                paths: compile_globs(&override_config.paths)?,
+                config: override_config,
+            })
+        })
+        .collect()
+}
+
 fn resolved_rule(
     config: &CodeSizeConfig,
+    compiled_overrides: &[CompiledOverride<'_>],
     path: &RepoRelativePath,
     rule: CodeSizeRuleKind,
 ) -> CodeSizeRuleConfig {
     let mut resolved = config.rules.get(rule).clone();
-    for override_config in &config.overrides {
-        let matches =
-            compile_globs(&override_config.paths).is_ok_and(|set| set.is_match(path.as_str()));
-        if matches && let Some(patch) = override_config.rules.get(rule) {
+    for override_config in compiled_overrides {
+        if override_config.paths.is_match(path.as_str())
+            && let Some(patch) = override_config.config.rules.get(rule)
+        {
             apply_rule_patch(&mut resolved, patch);
         }
     }
@@ -1065,12 +1198,10 @@ fn project_for_path(
         .map(|project| project.name.clone())
 }
 
-fn contained_in_test_range(span: &SyntaxSpan, spans: &[SyntaxSpan]) -> bool {
-    spans.iter().any(|test| {
-        test.kind == SyntaxSpanKind::Test
-            && span.start_byte >= test.start_byte
-            && span.end_byte <= test.end_byte
-    })
+fn contained_in_test_range(span: &SyntaxSpan, test_ranges: &[(usize, usize)]) -> bool {
+    test_ranges
+        .iter()
+        .any(|&(start, end)| span.start_byte >= start && span.end_byte <= end)
 }
 
 fn finding_message(
@@ -1253,6 +1384,25 @@ fn sort_findings(findings: &mut [CodeSizeFinding]) {
     });
 }
 
+fn sort_ranks(ranks: &mut [CodeSizeRankEntry]) {
+    ranks.sort_by(|left, right| {
+        (
+            Reverse(left.measured_lines),
+            left.path.as_str(),
+            left.start_line,
+            rule_rank(left.rule),
+            left.symbol.as_deref().unwrap_or(""),
+        )
+            .cmp(&(
+                Reverse(right.measured_lines),
+                right.path.as_str(),
+                right.start_line,
+                rule_rank(right.rule),
+                right.symbol.as_deref().unwrap_or(""),
+            ))
+    });
+}
+
 fn rule_rank(rule: CodeSizeRuleKind) -> u8 {
     match rule {
         CodeSizeRuleKind::File => 0,
@@ -1261,11 +1411,13 @@ fn rule_rank(rule: CodeSizeRuleKind) -> u8 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn report(
     request: &CodeSizeInspectionRequest,
     config: &CodeSizeConfig,
     mut summary: CodeSizeInspectionSummary,
     findings: Vec<CodeSizeFinding>,
+    largest: Vec<CodeSizeRankEntry>,
     diagnostics: Vec<Diagnostic>,
     skipped: BTreeMap<String, u64>,
     started: Instant,
@@ -1284,6 +1436,7 @@ fn report(
             rules: config.rules.clone(),
         },
         findings,
+        largest,
         diagnostics,
         skipped: skipped
             .into_iter()
@@ -1303,7 +1456,7 @@ fn nonzero_u32(value: u32) -> NonZeroU32 {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, fs, path::Path, process::Command};
+    use std::{collections::BTreeMap, fs, num::NonZeroU32, path::Path, process::Command};
 
     use repoctl_core::{
         CodeLanguage, CodeSizeInspectionRequest, CodeSizeRuleKind, CodeSizeScope, ProjectAiSpec,
@@ -1727,6 +1880,44 @@ inspection:
                 ..CodeSizeInspectionRequest::default()
             })
             .expect("inspect succeeds")
+    }
+
+    #[test]
+    fn test_should_rank_top_largest_files_and_functions() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        write_repo_manifest(temp.path(), "");
+        write_project(temp.path(), "apps/catalog", "");
+        write_file(
+            temp.path(),
+            "apps/catalog/src/small.rs",
+            "pub fn tiny() -> u32 {\n    1\n}\n",
+        );
+        write_file(
+            temp.path(),
+            "apps/catalog/src/bigger.rs",
+            "pub fn large_fn() -> u32 {\n    let a = 1;\n    let b = 2;\n    let c = 3;\n    let \
+             d = 4;\n    let e = 5;\n    a + b + c + d + e\n}\n\npub fn helper() -> u32 {\n    \
+             42\n}\n",
+        );
+
+        let report = InspectorService::with_default_adapters()
+            .inspect_size(&CodeSizeInspectionRequest {
+                repo: Some(temp.path().to_path_buf()),
+                scope: CodeSizeScope::All,
+                top: NonZeroU32::new(2),
+                ..CodeSizeInspectionRequest::default()
+            })
+            .expect("inspect succeeds");
+        assert!(report.findings.is_empty());
+        assert_eq!(report.largest.len(), 2);
+        assert!(
+            report.largest[0].measured_lines >= report.largest[1].measured_lines,
+            "largest entries must be descending"
+        );
+        assert_eq!(
+            report.largest[0].path.as_str(),
+            "apps/catalog/src/bigger.rs"
+        );
     }
 
     fn write_repo_manifest(root: &Path, inspection: &str) {

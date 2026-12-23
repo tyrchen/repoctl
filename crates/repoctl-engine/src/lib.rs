@@ -25,9 +25,9 @@ pub use local_inspectors::{
     LocalRustWorkspaceInspector, NodeWorkspaceInspector, PythonWorkspaceInspector,
 };
 pub use policy::{
-    CrossAppDependencyRule, FoundationPublicClientOnlyRule, FrameworkFacadeOnlyRule,
-    GeneratedCodeReadonlyRule, HighRiskIacRule, PolicyEngine, ProjectKindDependencyRule,
-    TaskPrerequisiteRule,
+    CrossAppDependencyRule, DependencyCycleRule, FoundationPublicClientOnlyRule,
+    FrameworkFacadeOnlyRule, GeneratedCodeReadonlyRule, HighRiskIacRule, PolicyEngine,
+    ProjectKindDependencyRule, TaskPrerequisiteRule,
 };
 
 /// Default engine wiring for phase 0-3 repoctl behavior.
@@ -83,7 +83,7 @@ mod tests {
 
     use repoctl_core::{DiscoverRequest, RepoRelativePath};
 
-    use super::{DiscoveryService, PolicyEngine};
+    use super::{DiscoveryService, PolicyEngine, RepoctlEngine};
 
     #[test]
     fn test_should_discover_empty_repo() {
@@ -269,6 +269,52 @@ owners:
             diagnostics
                 .iter()
                 .any(|diagnostic| diagnostic.code.as_ref() == "policy.high_risk_iac")
+        );
+    }
+
+    #[test]
+    fn test_should_report_project_dependency_cycle() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        write_repo_manifest(temp.path());
+        write_project(
+            temp.path(),
+            "frameworks/alpha",
+            r#"
+schema: company.project/v1
+name: frameworks.alpha
+kind: framework
+path: frameworks/alpha
+depends_on:
+  - frameworks.beta
+"#,
+        );
+        write_project(
+            temp.path(),
+            "frameworks/beta",
+            r#"
+schema: company.project/v1
+name: frameworks.beta
+kind: framework
+path: frameworks/beta
+depends_on:
+  - frameworks.alpha
+"#,
+        );
+        let engine = RepoctlEngine::with_default_adapters();
+        let snapshot = engine
+            .discovery()
+            .discover(&DiscoverRequest {
+                repo: Some(temp.path().to_path_buf()),
+            })
+            .expect("discover");
+        let diagnostics = engine
+            .policies()
+            .evaluate(&snapshot, &[])
+            .expect("evaluate");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code.as_ref() == "policy.dependency_cycle")
         );
     }
 
