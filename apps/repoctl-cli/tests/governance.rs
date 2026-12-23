@@ -943,3 +943,272 @@ fn test_should_generate_shell_completions_and_inspect_top() -> TestResult {
     assert_eq!(data["largest"].as_array().map(Vec::len), Some(2));
     Ok(())
 }
+
+#[test]
+fn test_should_run_inspect_guard_and_doctor_guard_section() -> TestResult {
+    let temp = fixture()?;
+    write(
+        temp.path(),
+        "apps/catalog/project.yaml",
+        "schema: company.project/v1\nname: apps.catalog\nkind: app\npath: \
+         apps/catalog\nworkspaces:\n  - name: api\n    language: rust\n    root: .\n    manifest: \
+         Cargo.toml\n",
+    )?;
+    let fake_token = format!("{}{}", "ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+    write(
+        temp.path(),
+        "apps/catalog/src/lib.rs",
+        &format!(
+            "pub fn danger() {{\n    let _k = \"{fake_token}\";\n    unsafe {{}}\n    let _ = \
+             Some(1).unwrap();\n}}\n"
+        ),
+    )?;
+
+    let guard = cli(
+        temp.path(),
+        &[
+            "inspect",
+            "guard",
+            "--changed-file",
+            "apps/catalog/src/lib.rs",
+        ],
+    )?;
+    assert!(!guard.status.success());
+    let stdout = String::from_utf8_lossy(&guard.stdout);
+    assert!(
+        !stdout.contains(&fake_token),
+        "raw secret must never be echoed"
+    );
+    let data = json(&guard)?;
+    let findings = data["findings"].as_array().ok_or("findings missing")?;
+    assert!(findings.iter().any(|f| f["rule"] == "guard.secret.leak"));
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["rule"] == "guard.rust.unsafe_block")
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["rule"] == "guard.rust.panic_call")
+    );
+
+    let doctor = cli(
+        temp.path(),
+        &[
+            "doctor",
+            "--only",
+            "guard",
+            "--changed-file",
+            "apps/catalog/src/lib.rs",
+        ],
+    )?;
+    assert!(!doctor.status.success());
+    let doc_json = json(&doctor)?;
+    assert_eq!(doc_json["sections"][0]["name"], "guard");
+    assert!(
+        doc_json["sections"][0]["diagnostics"]
+            .as_array()
+            .is_some_and(|d| d.iter().any(|item| item["code"] == "guard.secret.leak"))
+    );
+    Ok(())
+}
+
+#[test]
+fn test_should_authorize_and_block_paths_with_guard_edit() -> TestResult {
+    let temp = fixture()?;
+    app(
+        temp.path(),
+        "ai:\n  editable:\n    - src/**\n  do_not_edit:\n    - generated/**\n",
+    )?;
+    write(
+        temp.path(),
+        "apps/other/project.yaml",
+        "schema: company.project/v1\nname: apps.other\nkind: app\npath: apps/other\n",
+    )?;
+
+    let ok = cli(
+        temp.path(),
+        &[
+            "guard",
+            "edit",
+            "--allow-project",
+            "apps.catalog",
+            "--enforce-editable",
+            "apps/catalog/src/app.py",
+        ],
+    )?;
+    assert!(ok.status.success());
+    assert_eq!(json(&ok)?["allowed"], true);
+
+    let blocked = cli(
+        temp.path(),
+        &[
+            "guard",
+            "edit",
+            "--allow-project",
+            "apps.catalog",
+            "--enforce-editable",
+            "apps/catalog/generated/schema.py",
+            "apps/catalog/iac/stacks/prod.yaml",
+            "apps/other/main.py",
+            "apps/catalog/README.md",
+        ],
+    )?;
+    assert!(!blocked.status.success());
+    let data = json(&blocked)?;
+    assert_eq!(data["allowed"], false);
+    let codes: Vec<&str> = data["diagnostics"]
+        .as_array()
+        .ok_or("diagnostics missing")?
+        .iter()
+        .filter_map(|d| d["code"].as_str())
+        .collect();
+    assert!(codes.contains(&"guard.edit.do_not_edit"));
+    assert!(codes.contains(&"guard.edit.prod_iac"));
+    assert!(codes.contains(&"guard.edit.out_of_scope"));
+    assert!(codes.contains(&"guard.edit.not_editable"));
+
+    let prod_allowed = cli(
+        temp.path(),
+        &[
+            "guard",
+            "edit",
+            "--allow-prod-iac",
+            "apps/catalog/iac/stacks/prod.yaml",
+        ],
+    )?;
+    assert!(prod_allowed.status.success());
+    assert_eq!(json(&prod_allowed)?["allowed"], true);
+    Ok(())
+}
+
+#[test]
+fn test_should_verify_cached_tasks_with_check_only_and_execute_mode() -> TestResult {
+    let temp = fixture()?;
+    app(
+        temp.path(),
+        "tasks:\n  check:\n    - workspace: api\n      command: python3 check.py\n      \
+         cache:\n\x20       enabled: true\n        inputs: [apps/catalog/src/**, \
+         apps/catalog/check.py]\n\x20       outputs: [apps/catalog/out]\n  lint:\n    - \
+         workspace: api\n      command: python3 check.py\n",
+    )?;
+    write(temp.path(), "apps/catalog/src/mod.py", "VALUE = 1\n")?;
+    write(
+        temp.path(),
+        "apps/catalog/check.py",
+        "import pathlib\np=pathlib.Path('out')\np.mkdir(exist_ok=True)\n(p/'ok').write_text('1')\n",
+    )?;
+
+    let before = cli(
+        temp.path(),
+        &[
+            "verify",
+            "--check-only",
+            "--tasks",
+            "check",
+            "--changed-file",
+            "apps/catalog/src/mod.py",
+        ],
+    )?;
+    assert!(!before.status.success());
+    let before_json = json(&before)?;
+    assert_eq!(before_json["verified"], false);
+    assert_eq!(before_json["results"][0]["status"], "missing-cache");
+
+    let run = cli(
+        temp.path(),
+        &[
+            "verify",
+            "--tasks",
+            "check",
+            "--changed-file",
+            "apps/catalog/src/mod.py",
+        ],
+    )?;
+    assert!(run.status.success());
+    let run_json = json(&run)?;
+    assert_eq!(run_json["verified"], true);
+    assert_eq!(run_json["results"][0]["status"], "executed-pass");
+
+    let proved = cli(
+        temp.path(),
+        &[
+            "verify",
+            "--check-only",
+            "--tasks",
+            "check",
+            "--changed-file",
+            "apps/catalog/src/mod.py",
+        ],
+    )?;
+    assert!(proved.status.success());
+    let proved_json = json(&proved)?;
+    assert_eq!(proved_json["verified"], true);
+    assert_eq!(proved_json["results"][0]["status"], "cached-pass");
+
+    write(temp.path(), "apps/catalog/src/mod.py", "VALUE = 2\n")?;
+    let stale = cli(
+        temp.path(),
+        &[
+            "verify",
+            "--check-only",
+            "--tasks",
+            "check",
+            "--changed-file",
+            "apps/catalog/src/mod.py",
+        ],
+    )?;
+    assert!(!stale.status.success());
+    assert_eq!(json(&stale)?["results"][0]["status"], "missing-cache");
+
+    let uncacheable = cli(
+        temp.path(),
+        &[
+            "verify",
+            "--check-only",
+            "--tasks",
+            "lint",
+            "--changed-file",
+            "apps/catalog/src/mod.py",
+        ],
+    )?;
+    assert!(!uncacheable.status.success());
+    assert_eq!(json(&uncacheable)?["results"][0]["status"], "uncacheable");
+    Ok(())
+}
+
+#[test]
+fn test_should_honor_unowned_files_policy_mode_in_affected() -> TestResult {
+    let temp = fixture()?;
+    write(
+        temp.path(),
+        "repo.yaml",
+        "schema: company.repo/v1\nname: review\nlayout: functional\ndefaults:\n  owner: \
+         \"@platform\"\npolicies:\n  unowned_files:\n    mode: deny\n",
+    )?;
+    app(temp.path(), "")?;
+
+    let denied = cli(temp.path(), &["affected", "--changed-file", "orphan.txt"])?;
+    assert!(!denied.status.success());
+    let denied_json = json(&denied)?;
+    assert_eq!(
+        denied_json["diagnostics"][0]["code"],
+        "affected.unowned_file"
+    );
+    assert_eq!(denied_json["diagnostics"][0]["severity"], "error");
+
+    write(
+        temp.path(),
+        "repo.yaml",
+        "schema: company.repo/v1\nname: review\nlayout: functional\ndefaults:\n  owner: \
+         \"@platform\"\npolicies:\n  unowned_files:\n    mode: allow\n",
+    )?;
+    let allowed = cli(temp.path(), &["affected", "--changed-file", "orphan.txt"])?;
+    assert!(allowed.status.success());
+    assert_eq!(
+        json(&allowed)?["diagnostics"].as_array().map(Vec::len),
+        Some(0)
+    );
+    Ok(())
+}

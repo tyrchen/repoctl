@@ -22,21 +22,23 @@ use repoctl::{
     AdoptionVerifyRequest, AffectedReport, AffectedRequest, AiContext, AiContextRequest,
     BoundaryLintRequest, CachePruneReport, CachePruneRequest, CacheStatusReport,
     CacheStatusRequest, CiFallback, CiMatrixReport, CiMatrixRequest, CiProvider, CiWorkflowReport,
-    CiWorkflowRequest, CodeLanguage, CodeSizeFinding, CodeSizeInspectionReport,
-    CodeSizeInspectionRequest, CodeSizeInspectionSummary, CodeSizeRankEntry, CodeSizeRuleKind,
-    CodeSizeScope, CodegenCheckReport, CodegenCheckRequest, DependencyRewriteMode, Diagnostic,
-    DoctorReport, DoctorRequest, DoctorStatus, ExplainReport, ExplainRequest, FileOperation,
-    GraphPrintReport, GraphPrintRequest, GraphValidateRequest, HygieneCheckRequest,
-    HygieneCleanRequest, HygieneReport, IacFacadeReport, IacFacadeRequest, IacProvider, InitPlan,
-    InitProfile, InitRequest, InspectionFailOn, NewProjectRequest, OpsJournalAction,
-    OpsJournalReport, OpsJournalRequest, OpsPlan, OpsPlanRequest, OpsReconcileReport,
-    OpsReconcileRequest, OpsVerifyReport, OpsVerifyRequest, OwnerHandle, PrSummary,
-    PrSummaryRequest, ProcessCommand, ProjectKind, ProjectName, ProtoFacadeReport,
+    CiWorkflowRequest, CodeGuardCategory, CodeGuardFinding, CodeGuardReport, CodeGuardRequest,
+    CodeLanguage, CodeSizeFinding, CodeSizeInspectionReport, CodeSizeInspectionRequest,
+    CodeSizeInspectionSummary, CodeSizeRankEntry, CodeSizeRuleKind, CodeSizeScope,
+    CodegenCheckReport, CodegenCheckRequest, DependencyRewriteMode, Diagnostic, DoctorReport,
+    DoctorRequest, DoctorStatus, ExplainReport, ExplainRequest, FileOperation, GraphPrintReport,
+    GraphPrintRequest, GraphValidateRequest, GuardEditReport, GuardEditRequest,
+    HygieneCheckRequest, HygieneCleanRequest, HygieneReport, IacFacadeReport, IacFacadeRequest,
+    IacProvider, InitPlan, InitProfile, InitRequest, InspectionFailOn, NewProjectRequest,
+    OpsJournalAction, OpsJournalReport, OpsJournalRequest, OpsPlan, OpsPlanRequest,
+    OpsReconcileReport, OpsReconcileRequest, OpsVerifyReport, OpsVerifyRequest, OwnerHandle,
+    PrSummary, PrSummaryRequest, ProcessCommand, ProjectKind, ProjectName, ProtoFacadeReport,
     ProtoFacadeRequest, ProtoOperation, ProtoPackageName, ProviderCapabilityReport,
     ProviderCapabilityRequest, RenderPlan, RepoLayout, RepoName, RepoRelativePath, Repoctl,
     RepoctlError, Severity, SkillsFacadeRequest, TaskName, TaskRunReport, TaskRunRequest,
     TemplateListReport, TemplateListRequest, TemplateRenderRequest, TemplateSource, ValidationMode,
-    ValidationReport, WorkspaceName,
+    ValidationReport, VerifyReport, VerifyRequest, VerifyTaskResult, VerifyTaskStatus,
+    WorkspaceName,
 };
 
 mod interactive;
@@ -232,10 +234,48 @@ enum Command {
         #[command(subcommand)]
         command: CodegenCommand,
     },
-    /// Inspect source code shape.
+    /// Inspect source code shape and safety guards.
     Inspect {
         #[command(subcommand)]
         command: InspectCommand,
+    },
+    /// Enforce fast pre-edit guard rails.
+    Guard {
+        #[command(subcommand)]
+        command: GuardCommand,
+    },
+    /// Verify required affected tasks against the v2 task cache.
+    Verify {
+        /// Repository root or path inside the repo.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Base git ref.
+        #[arg(long)]
+        base: Option<String>,
+        /// Head git ref.
+        #[arg(long)]
+        head: Option<String>,
+        /// Explicit changed file.
+        #[arg(long = "changed-file")]
+        changed_files: Vec<String>,
+        /// Comma-separated task names (defaults to check,test).
+        #[arg(long, value_delimiter = ',')]
+        tasks: Vec<String>,
+        /// Explicit project selector (bypasses affected calculation when provided).
+        #[arg(long = "project", value_delimiter = ',')]
+        projects: Vec<String>,
+        /// Only check existing v2 cache proofs without executing missing tasks.
+        #[arg(long)]
+        check_only: bool,
+        /// Stop scheduling new tasks after the first failure.
+        #[arg(long)]
+        fail_fast: bool,
+        /// Maximum task concurrency when executing missing tasks.
+        #[arg(long)]
+        concurrency: Option<NonZeroU32>,
+        /// Output format.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
     },
     /// Proto ownership and compatibility helpers.
     Proto {
@@ -635,6 +675,62 @@ enum InspectCommand {
         /// Show the top N largest files and functions regardless of threshold.
         #[arg(long)]
         top: Option<NonZeroU32>,
+        /// Output format.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
+    },
+    /// Inspect source files for cross-boundary imports, unsafe/panic/debug leftovers, and
+    /// secret/path leaks.
+    Guard {
+        /// Repository root or path inside the repo.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Scan scope. Defaults to changed when --changed-file or --base/--head is provided,
+        /// otherwise all.
+        #[arg(long, value_enum)]
+        scope: Option<CodeSizeScopeArg>,
+        /// Base git ref for changed or affected scope.
+        #[arg(long)]
+        base: Option<String>,
+        /// Head git ref for changed or affected scope.
+        #[arg(long)]
+        head: Option<String>,
+        /// Explicit changed source file.
+        #[arg(long = "changed-file")]
+        changed_files: Vec<String>,
+        /// Language filter. May be repeated or comma-delimited.
+        #[arg(long = "language", value_enum, value_delimiter = ',')]
+        languages: Vec<CodeLanguageArg>,
+        /// Include test files and inline test modules for non-secret checks.
+        #[arg(long)]
+        include_tests: bool,
+        /// Process exit behavior.
+        #[arg(long, value_enum, default_value_t = InspectionFailOnArg::Error)]
+        fail_on: InspectionFailOnArg,
+        /// Output format.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+        format: OutputFormat,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum GuardCommand {
+    /// Authorize candidate file paths before editing.
+    Edit {
+        /// Candidate repo-relative paths intended to be edited.
+        paths: Vec<String>,
+        /// Authorized project names (may be repeated or comma-delimited).
+        #[arg(long = "allow-project", value_delimiter = ',')]
+        allow_projects: Vec<String>,
+        /// Permit editing production IaC or core-infra paths.
+        #[arg(long)]
+        allow_prod_iac: bool,
+        /// Enforce project `ai.editable` globs when declared.
+        #[arg(long)]
+        enforce_editable: bool,
+        /// Repository root or path inside the repo.
+        #[arg(long)]
+        repo: Option<PathBuf>,
         /// Output format.
         #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
         format: OutputFormat,
@@ -1483,7 +1579,100 @@ fn run() -> Result<ExitCode, RepoctlError> {
                 render_code_size_report(&report, format)?;
                 Ok(exit_for_code_size_report(&report, fail_on))
             }
+            InspectCommand::Guard {
+                repo,
+                scope,
+                base,
+                head,
+                changed_files,
+                languages,
+                include_tests,
+                fail_on,
+                format,
+            } => {
+                let fail_on = InspectionFailOn::from(fail_on);
+                let parsed_changed_files = parse_changed_files(changed_files)?;
+                let has_change_scope =
+                    !parsed_changed_files.is_empty() || (base.is_some() && head.is_some());
+                let effective_scope = scope.map_or_else(
+                    || {
+                        if has_change_scope {
+                            CodeSizeScope::Changed
+                        } else {
+                            CodeSizeScope::All
+                        }
+                    },
+                    Into::into,
+                );
+                let request = CodeGuardRequest {
+                    repo,
+                    scope: effective_scope,
+                    base,
+                    head,
+                    changed_files: parsed_changed_files,
+                    languages: languages.into_iter().map(Into::into).collect(),
+                    include_tests,
+                    fail_on,
+                };
+                let report = repoctl.inspect_code_guard(request)?;
+                render_code_guard_report(&report, format)?;
+                Ok(exit_for_code_guard_report(&report, fail_on))
+            }
         },
+        Command::Guard { command } => match command {
+            GuardCommand::Edit {
+                paths,
+                allow_projects,
+                allow_prod_iac,
+                enforce_editable,
+                repo,
+                format,
+            } => {
+                let report = repoctl.guard_edit(GuardEditRequest {
+                    repo,
+                    paths: parse_changed_files(paths)?,
+                    allow_projects: parse_projects(allow_projects)?,
+                    allow_prod_iac,
+                    enforce_editable,
+                })?;
+                render_guard_edit_report(&report, format)?;
+                Ok(if report.allowed {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(1)
+                })
+            }
+        },
+        Command::Verify {
+            repo,
+            base,
+            head,
+            changed_files,
+            tasks,
+            projects,
+            check_only,
+            fail_fast,
+            concurrency,
+            format,
+        } => {
+            let report = repoctl.verify(VerifyRequest {
+                repo,
+                base,
+                head,
+                changed_files: parse_changed_files(changed_files)?,
+                tasks: parse_tasks(tasks)?,
+                projects: parse_projects(projects)?,
+                check_only,
+                fail_fast,
+                concurrency,
+            })?;
+            render_verify_report(&report, format)?;
+            Ok(if report.verified {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            })
+        }
         Command::Proto { command } => match command {
             ProtoCommand::Owners {
                 selector,
@@ -2855,6 +3044,185 @@ fn rank_row(entry: &CodeSizeRankEntry) -> Vec<String> {
     ]
 }
 
+fn render_code_guard_report(
+    report: &CodeGuardReport,
+    format: OutputFormat,
+) -> Result<(), RepoctlError> {
+    match format {
+        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Human => {
+            let mut output = String::new();
+            append_title(&mut output, "Code guard inspection");
+            let errors = report
+                .findings
+                .iter()
+                .filter(|finding| finding.severity == Severity::Error)
+                .count();
+            let warnings = report
+                .findings
+                .iter()
+                .filter(|finding| finding.severity == Severity::Warning)
+                .count();
+            let _ = writeln!(
+                output,
+                "Files scanned: {}  Findings: {} (errors {}, warnings {})  Duration: {}ms",
+                report.files_scanned,
+                report.findings.len(),
+                errors,
+                warnings,
+                report.duration_millis
+            );
+            if report.findings.is_empty() {
+                output.push_str("\nNo code guard violations found.\n");
+            } else {
+                append_table(
+                    &mut output,
+                    "Findings",
+                    &["Severity", "Category", "Rule", "Location", "Message"],
+                    report.findings.iter().map(guard_finding_row).collect(),
+                );
+            }
+            append_diagnostics(&mut output, &report.diagnostics);
+            write_stdout(&output)
+        }
+    }
+}
+
+fn guard_finding_row(finding: &CodeGuardFinding) -> Vec<String> {
+    vec![
+        severity_label(&finding.severity).to_string(),
+        code_guard_category_label(finding.category).to_string(),
+        finding.rule.clone(),
+        format!("{}:{}", finding.path, finding.line.get()),
+        finding.message.clone(),
+    ]
+}
+
+fn code_guard_category_label(category: CodeGuardCategory) -> &'static str {
+    match category {
+        CodeGuardCategory::CrossBoundaryImport => "cross-boundary-import",
+        CodeGuardCategory::UnsafeCode => "unsafe-code",
+        CodeGuardCategory::PanicRisk => "panic-risk",
+        CodeGuardCategory::DebugLeftover => "debug-leftover",
+        CodeGuardCategory::SecretLeak => "secret-leak",
+        CodeGuardCategory::AbsolutePathLeak => "absolute-path-leak",
+    }
+}
+
+fn render_guard_edit_report(
+    report: &GuardEditReport,
+    format: OutputFormat,
+) -> Result<(), RepoctlError> {
+    match format {
+        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Human => {
+            let mut output = String::new();
+            append_title(&mut output, "Edit guard");
+            let _ = writeln!(
+                output,
+                "Result: {} ({} paths checked)",
+                if report.allowed { "ALLOWED" } else { "BLOCKED" },
+                report.decisions.len()
+            );
+            append_table(
+                &mut output,
+                "Decisions",
+                &["Status", "Path", "Owner", "Reasons"],
+                report
+                    .decisions
+                    .iter()
+                    .map(|decision| {
+                        vec![
+                            if decision.allowed {
+                                "allow".to_string()
+                            } else {
+                                "deny".to_string()
+                            },
+                            decision.path.to_string(),
+                            decision
+                                .owner_project
+                                .as_ref()
+                                .map_or_else(|| "-".to_string(), ToString::to_string),
+                            if decision.reasons.is_empty() {
+                                "-".to_string()
+                            } else {
+                                decision
+                                    .reasons
+                                    .iter()
+                                    .map(|reason| reason.code.to_string())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            },
+                        ]
+                    })
+                    .collect(),
+            );
+            append_diagnostics(&mut output, &report.diagnostics);
+            write_stdout(&output)
+        }
+    }
+}
+
+fn render_verify_report(report: &VerifyReport, format: OutputFormat) -> Result<(), RepoctlError> {
+    match format {
+        OutputFormat::Json | OutputFormat::GithubActions => write_json(report),
+        OutputFormat::Human => {
+            let mut output = String::new();
+            append_title(
+                &mut output,
+                if report.check_only {
+                    "Verification proof (--check-only)"
+                } else {
+                    "Verification report"
+                },
+            );
+            let _ = writeln!(
+                output,
+                "Status: {}  Projects: {}  Tasks: {}  Duration: {}ms",
+                if report.verified {
+                    "VERIFIED"
+                } else {
+                    "UNVERIFIED"
+                },
+                report.affected_projects.len(),
+                report.results.len(),
+                report.duration_millis
+            );
+            append_table(
+                &mut output,
+                "Tasks",
+                &["Project", "Workspace", "Task", "Status", "Duration"],
+                report.results.iter().map(verify_result_row).collect(),
+            );
+            append_diagnostics(&mut output, &report.diagnostics);
+            write_stdout(&output)
+        }
+    }
+}
+
+fn verify_result_row(result: &VerifyTaskResult) -> Vec<String> {
+    vec![
+        result.project.to_string(),
+        result.workspace.to_string(),
+        result.task.to_string(),
+        verify_status_label(result.status).to_string(),
+        result
+            .duration_millis
+            .map_or_else(|| "-".to_string(), |ms| format!("{ms}ms")),
+    ]
+}
+
+fn verify_status_label(status: VerifyTaskStatus) -> &'static str {
+    match status {
+        VerifyTaskStatus::CachedPass => "cached-pass",
+        VerifyTaskStatus::ExecutedPass => "executed-pass",
+        VerifyTaskStatus::MissingCache => "missing-cache",
+        VerifyTaskStatus::Uncacheable => "uncacheable",
+        VerifyTaskStatus::Failed => "failed",
+        VerifyTaskStatus::Skipped => "skipped",
+    }
+}
+
 fn render_proto_report(
     report: &ProtoFacadeReport,
     format: OutputFormat,
@@ -3479,6 +3847,37 @@ fn exit_for_code_size_report(
     report: &CodeSizeInspectionReport,
     fail_on: InspectionFailOn,
 ) -> ExitCode {
+    if exit_for_diagnostics(&report.diagnostics) != ExitCode::SUCCESS {
+        return ExitCode::from(1);
+    }
+    match fail_on {
+        InspectionFailOn::Never => ExitCode::SUCCESS,
+        InspectionFailOn::Error => {
+            if report
+                .findings
+                .iter()
+                .any(|finding| finding.severity == Severity::Error)
+            {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        InspectionFailOn::Warning => {
+            if report
+                .findings
+                .iter()
+                .any(|finding| matches!(finding.severity, Severity::Warning | Severity::Error))
+            {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+    }
+}
+
+fn exit_for_code_guard_report(report: &CodeGuardReport, fail_on: InspectionFailOn) -> ExitCode {
     if exit_for_diagnostics(&report.diagnostics) != ExitCode::SUCCESS {
         return ExitCode::from(1);
     }

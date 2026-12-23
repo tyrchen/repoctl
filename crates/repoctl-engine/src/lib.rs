@@ -25,9 +25,11 @@ pub use local_inspectors::{
     LocalRustWorkspaceInspector, NodeWorkspaceInspector, PythonWorkspaceInspector,
 };
 pub use policy::{
-    CrossAppDependencyRule, DependencyCycleRule, FoundationPublicClientOnlyRule,
-    FrameworkFacadeOnlyRule, GeneratedCodeReadonlyRule, HighRiskIacRule, PolicyEngine,
-    ProjectKindDependencyRule, TaskPrerequisiteRule,
+    CrossAppDependencyRule, DependencyCycleRule, DependencyDriftRule, EditableScopeRule,
+    FoundationPublicClientOnlyRule, FrameworkFacadeOnlyRule, GeneratedCodeReadonlyRule,
+    HighRiskIacRule, PackagePrivacyRule, PolicyEngine, ProjectKindDependencyRule,
+    TaskPrerequisiteRule, compile_generated_globs, compile_project_editable_globs,
+    is_high_risk_iac_path,
 };
 
 /// Default engine wiring for phase 0-3 repoctl behavior.
@@ -316,6 +318,145 @@ depends_on:
                 .iter()
                 .any(|diagnostic| diagnostic.code.as_ref() == "policy.dependency_cycle")
         );
+    }
+
+    #[test]
+    fn test_should_respect_policy_modes_and_enforce_privacy_drift_and_editable_scope() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            temp.path().join("repo.yaml"),
+            r#"
+schema: company.repo/v1
+name: acme
+layout: functional
+defaults:
+  owner: "@platform"
+policies:
+  cross_app_dependency:
+    mode: warn
+  package_privacy:
+    mode: deny
+  dependency_drift:
+    mode: deny
+  editable_scope:
+    mode: deny
+"#,
+        )
+        .expect("repo manifest");
+        write_project(
+            temp.path(),
+            "apps/catalog",
+            r#"
+schema: company.project/v1
+name: apps.catalog
+kind: app
+path: apps/catalog
+owners:
+  - "@catalog"
+depends_on:
+  - apps.other
+workspaces:
+  - name: web
+    language: typescript
+    root: web
+    manifest: web/package.json
+  - name: api
+    language: rust
+    root: api
+    manifest: api/Cargo.toml
+ai:
+  editable:
+    - web/src/**
+"#,
+        );
+        write_project(
+            temp.path(),
+            "apps/other",
+            r#"
+schema: company.project/v1
+name: apps.other
+kind: app
+path: apps/other
+owners:
+  - "@other"
+"#,
+        );
+        write_project(
+            temp.path(),
+            "frameworks/shared",
+            r#"
+schema: company.project/v1
+name: frameworks.shared
+kind: framework
+path: frameworks/shared
+visibility: public
+owners:
+  - "@platform"
+workspaces:
+  - name: web
+    language: typescript
+    root: web
+    manifest: web/package.json
+public_facades:
+  typescript:
+    - web
+"#,
+        );
+        fs::create_dir_all(temp.path().join("apps/catalog/web")).expect("web dir");
+        fs::write(
+            temp.path().join("apps/catalog/web/package.json"),
+            r#"{"name":"catalog-web","dependencies":{"@acme/shared":"workspace:*"}}"#,
+        )
+        .expect("web pkg");
+        fs::create_dir_all(temp.path().join("apps/catalog/api")).expect("api dir");
+        fs::write(
+            temp.path().join("apps/catalog/api/Cargo.toml"),
+            "[package]\nname = \"catalog-api\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("api cargo");
+        fs::create_dir_all(temp.path().join("frameworks/shared/web")).expect("shared web");
+        fs::write(
+            temp.path().join("frameworks/shared/web/package.json"),
+            r#"{"name":"@acme/shared"}"#,
+        )
+        .expect("shared pkg");
+
+        let engine = RepoctlEngine::with_default_adapters();
+        let snapshot = engine
+            .discovery()
+            .discover(&DiscoverRequest {
+                repo: Some(temp.path().to_path_buf()),
+            })
+            .expect("discover");
+        let changed = vec![RepoRelativePath::new("apps/catalog/api/src/lib.rs").expect("path")];
+        let diagnostics = engine
+            .policies()
+            .evaluate(&snapshot, &changed)
+            .expect("evaluate");
+
+        let cross_app = diagnostics
+            .iter()
+            .find(|d| d.code.as_ref() == "policy.cross_app_dependency")
+            .expect("cross app diagnostic");
+        assert_eq!(cross_app.severity, repoctl_core::Severity::Warning);
+
+        let privacy_count = diagnostics
+            .iter()
+            .filter(|d| {
+                d.code.as_ref() == "policy.package_privacy"
+                    && d.severity == repoctl_core::Severity::Error
+            })
+            .count();
+        assert_eq!(privacy_count, 2);
+
+        assert!(diagnostics.iter().any(|d| {
+            d.code.as_ref() == "policy.undeclared_dependency"
+                && d.severity == repoctl_core::Severity::Error
+        }));
+        assert!(diagnostics.iter().any(|d| {
+            d.code.as_ref() == "policy.outside_editable_scope"
+                && d.severity == repoctl_core::Severity::Error
+        }));
     }
 
     #[test]

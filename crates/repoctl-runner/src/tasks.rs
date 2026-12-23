@@ -12,6 +12,77 @@ use repoctl_core::{ProcessCommand, ProcessOutput, ProcessRunner, RepoSnapshot, R
 
 use super::cache;
 
+pub(super) fn probe_process_commands(
+    runner: &Arc<dyn ProcessRunner>,
+    commands: &[ProcessCommand],
+    snapshot: &Arc<RepoSnapshot>,
+) -> Result<Vec<(ProcessCommand, cache::ProbeOutcome)>, RepoctlError> {
+    let groups = group_commands(commands)?;
+    let mut pending = groups.keys().cloned().collect::<BTreeSet<_>>();
+    let mut completed = BTreeMap::<String, bool>::new();
+    let mut results = BTreeMap::new();
+    let mut fingerprints = BTreeMap::<String, String>::new();
+    let runtime_cache = cache::RuntimeProbeCache::default();
+
+    while !pending.is_empty() {
+        let ready = ready_tasks(&pending, &groups, &completed);
+        if ready.is_empty() {
+            return Err(RepoctlError::Environment(
+                "task graph contains a cycle or missing prerequisite".to_string(),
+            ));
+        }
+        for id in ready {
+            let mut group = groups
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| RepoctlError::Internal("task group missing".to_string()))?;
+            pending.remove(&id);
+            attach_fingerprints(&mut group, &fingerprints);
+
+            let mut preceding_fingerprints = Vec::with_capacity(group.len());
+            let mut digest = blake3::Hasher::new();
+            let mut artifact_aware = true;
+            let mut group_hit = true;
+            for (index, command) in group {
+                let outcome = cache::probe(
+                    runner,
+                    &command,
+                    snapshot,
+                    &preceding_fingerprints,
+                    &runtime_cache,
+                )?;
+                match &outcome {
+                    cache::ProbeOutcome::Hit {
+                        output_fingerprint: Some(fp),
+                        ..
+                    } => {
+                        digest.update(fp.as_bytes());
+                        preceding_fingerprints.push(Some(fp.clone()));
+                    }
+                    cache::ProbeOutcome::Hit {
+                        output_fingerprint: None,
+                        ..
+                    } => {
+                        artifact_aware = false;
+                        preceding_fingerprints.push(None);
+                    }
+                    _ => {
+                        group_hit = false;
+                        artifact_aware = false;
+                        preceding_fingerprints.push(None);
+                    }
+                }
+                results.insert(index, (command, outcome));
+            }
+            if group_hit && artifact_aware {
+                fingerprints.insert(id.clone(), digest.finalize().to_hex().to_string());
+            }
+            completed.insert(id, group_hit);
+        }
+    }
+    Ok(results.into_values().collect())
+}
+
 pub(super) fn run_process_commands(
     runner: &Arc<dyn ProcessRunner>,
     commands: &[ProcessCommand],

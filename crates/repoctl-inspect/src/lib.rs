@@ -33,6 +33,7 @@ use repoctl_engine::RepoctlEngine;
 use repoctl_runner::RunnerService;
 use tree_sitter::{Language, Node, Parser};
 
+mod guard;
 mod typescript;
 
 const BINARY_PREFIX_BYTES: usize = 8 * 1024;
@@ -718,11 +719,16 @@ fn is_block_node(node: Node<'_>, language: CodeLanguage) -> bool {
     }
 }
 
-fn is_comment_node(kind: &str) -> bool {
+pub(crate) fn is_comment_node(kind: &str) -> bool {
     kind.contains("comment")
 }
 
-fn is_test_node(node: Node<'_>, bytes: &[u8], language: CodeLanguage, test_path: bool) -> bool {
+pub(crate) fn is_test_node(
+    node: Node<'_>,
+    bytes: &[u8],
+    language: CodeLanguage,
+    test_path: bool,
+) -> bool {
     match language {
         CodeLanguage::Rust => {
             let text = node_text(node, bytes);
@@ -853,7 +859,7 @@ fn call_name(node: Node<'_>, bytes: &[u8]) -> Option<String> {
     Some(node_text(function, bytes).trim().to_string())
 }
 
-fn node_text<'a>(node: Node<'_>, bytes: &'a [u8]) -> &'a str {
+pub(crate) fn node_text<'a>(node: Node<'_>, bytes: &'a [u8]) -> &'a str {
     let start = node.start_byte();
     let end = node.end_byte();
     if start >= end || end > bytes.len() {
@@ -862,7 +868,7 @@ fn node_text<'a>(node: Node<'_>, bytes: &'a [u8]) -> &'a str {
     std::str::from_utf8(&bytes[start..end]).unwrap_or("")
 }
 
-fn tree_sitter_language(language: CodeLanguage, path: &RepoRelativePath) -> Language {
+pub(crate) fn tree_sitter_language(language: CodeLanguage, path: &RepoRelativePath) -> Language {
     match language {
         CodeLanguage::Rust => tree_sitter_rust::LANGUAGE.into(),
         CodeLanguage::TypeScript => {
@@ -876,7 +882,7 @@ fn tree_sitter_language(language: CodeLanguage, path: &RepoRelativePath) -> Lang
     }
 }
 
-fn detect_language(path: &RepoRelativePath) -> Option<CodeLanguage> {
+pub(crate) fn detect_language(path: &RepoRelativePath) -> Option<CodeLanguage> {
     match path_extension(path.as_str()).as_deref() {
         Some("rs") => Some(CodeLanguage::Rust),
         Some("ts" | "tsx" | "mts" | "cts") => Some(CodeLanguage::TypeScript),
@@ -892,7 +898,7 @@ fn path_extension(path: &str) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-fn is_test_path(path: &RepoRelativePath, language: CodeLanguage) -> bool {
+pub(crate) fn is_test_path(path: &RepoRelativePath, language: CodeLanguage) -> bool {
     let value = path.as_str();
     match language {
         CodeLanguage::Rust => {
@@ -981,7 +987,7 @@ fn affected_project_names(
     names
 }
 
-fn walk_roots(
+pub(crate) fn walk_roots(
     root: &RepoRoot,
     prefixes: &[RepoRelativePath],
 ) -> Result<Vec<RepoRelativePath>, RepoctlError> {
@@ -1080,7 +1086,7 @@ fn strip_repo_prefix(root: &RepoRoot, path: &Path) -> Result<RepoRelativePath, R
     RepoRelativePath::new(relative.to_string_lossy().to_string()).map_err(RepoctlError::diagnostic)
 }
 
-fn compile_globs(globs: &[RepoGlob]) -> Result<GlobSet, RepoctlError> {
+pub(crate) fn compile_globs(globs: &[RepoGlob]) -> Result<GlobSet, RepoctlError> {
     let mut builder = GlobSetBuilder::new();
     for glob in globs {
         builder.add(Glob::new(glob.as_str()).map_err(|source| {
@@ -1098,7 +1104,7 @@ fn compile_globs(globs: &[RepoGlob]) -> Result<GlobSet, RepoctlError> {
     })
 }
 
-fn compile_generated_globs(snapshot: &RepoSnapshot) -> Result<GlobSet, RepoctlError> {
+pub(crate) fn compile_generated_globs(snapshot: &RepoSnapshot) -> Result<GlobSet, RepoctlError> {
     let mut builder = GlobSetBuilder::new();
     for pattern in GENERATED_PATTERNS {
         builder.add(Glob::new(pattern).map_err(|source| {
@@ -1187,7 +1193,7 @@ fn rule_requested(filter: &BTreeSet<CodeSizeRuleKind>, rule: CodeSizeRuleKind) -
     filter.is_empty() || filter.contains(&rule)
 }
 
-fn project_for_path(
+pub(crate) fn project_for_path(
     snapshot: &RepoSnapshot,
     path: &RepoRelativePath,
 ) -> Option<repoctl_core::ProjectName> {
@@ -1249,13 +1255,13 @@ fn finding_message(
 }
 
 #[derive(Clone, Debug)]
-struct LineIndex {
+pub(crate) struct LineIndex {
     starts: Vec<usize>,
     physical_lines: u32,
 }
 
 impl LineIndex {
-    fn new(bytes: &[u8]) -> Result<Self, Diagnostic> {
+    pub(crate) fn new(bytes: &[u8]) -> Result<Self, Diagnostic> {
         let mut starts = Vec::with_capacity(memchr_iter(b'\n', bytes).count().saturating_add(1));
         starts.push(0);
         for newline in memchr_iter(b'\n', bytes) {
@@ -1280,7 +1286,7 @@ impl LineIndex {
         })
     }
 
-    fn line_for_start(&self, byte: usize) -> NonZeroU32 {
+    pub(crate) fn line_for_start(&self, byte: usize) -> NonZeroU32 {
         self.line_for_byte(byte)
     }
 
@@ -1358,7 +1364,7 @@ fn normalized_ranges(ranges: &[(usize, usize)], len: usize) -> Vec<(usize, usize
     merged
 }
 
-fn is_binary(bytes: &[u8]) -> bool {
+pub(crate) fn is_binary(bytes: &[u8]) -> bool {
     bytes
         .iter()
         .take(BINARY_PREFIX_BYTES)
@@ -1450,7 +1456,7 @@ fn increment_skip(skipped: &mut BTreeMap<String, u64>, reason: &str) {
     *count = count.saturating_add(1);
 }
 
-fn nonzero_u32(value: u32) -> NonZeroU32 {
+pub(crate) fn nonzero_u32(value: u32) -> NonZeroU32 {
     NonZeroU32::new(value).unwrap_or(NonZeroU32::MIN)
 }
 

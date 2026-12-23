@@ -991,7 +991,7 @@
             <span class="brand-mark">rc</span>
             <span>repoctl</span>
           </a>
-          <a class="ver-chip" href="https://github.com/tyrchen/repoctl/releases">v0.11.0</a>
+          <a class="ver-chip" href="https://github.com/tyrchen/repoctl/releases">v0.12.0</a>
         </div>
         <nav class="nav-links" aria-label="Primary">
           <a href="#highlights" data-i18n="nav_highlights">Highlights</a>
@@ -1019,11 +1019,11 @@
             One validated graph for <span class="hero-accent">humans, CI, and agents.</span>
           </h1>
           <p class="hero-lead" data-i18n="hero_lead">
-            <code>repoctl</code> turns functional monorepos into a single offline-verified model: project boundaries, Cargo/pnpm/uv lockfile attribution, v2 content-addressed task caching, tree-sitter code-size checks, and 8-section parallel health gates.
+            <code>repoctl</code> turns functional monorepos into a single offline-verified model: 11 manifest &amp; boundary policies, source-level AST safety guards, pre-edit authorization, cache-proved verification, Cargo/pnpm/uv lockfile attribution, and 9-section parallel health gates.
           </p>
           <div class="hero-actions">
             <a class="btn-apple-primary" href="#quickstart" data-i18n="hero_cta_start">Get Started</a>
-            <a class="btn-apple-secondary" href="#capabilities" data-i18n="hero_cta_explore">Explore 23 Commands</a>
+            <a class="btn-apple-secondary" href="#capabilities" data-i18n="hero_cta_explore">Explore 25 Commands</a>
             <a class="btn-apple-link" href="https://github.com/tyrchen/repoctl" data-i18n="hero_cta_gh">View on GitHub →</a>
           </div>
           <div class="install-capsule">
@@ -1085,11 +1085,11 @@
 
             <article class="bento-tile span-5">
               <div>
-                <div class="bento-kicker" data-i18n="b2_k">v2 Content-Addressed Task Cache</div>
+                <div class="bento-kicker" data-i18n="b2_k">v2 Cache &amp; Verification Proof</div>
                 <div class="bento-stat grad-ember">BLAKE3</div>
-                <h3 class="bento-title" data-i18n="b2_t">Deduplicated binary blobs + CLI pruning.</h3>
+                <h3 class="bento-title" data-i18n="b2_t">Deduplicated blobs + <code>verify --check-only</code>.</h3>
                 <p class="bento-desc" data-i18n="b2_d">
-                  Task outputs live as atomic binary blobs under <code>.repoctl/cache/blobs/</code> with lightweight JSON metadata, dependency-scoped input hashing, memoized runtime probes, and <code>repoctl cache status</code> / <code>prune</code>.
+                  Task outputs live as atomic binary blobs under <code>.repoctl/cache/blobs/</code>. <code>repoctl verify</code> proves every affected task passed for the current input fingerprint — reusing cache hits or validating proofs without executing commands.
                 </p>
               </div>
             </article>
@@ -1097,21 +1097,21 @@
             <article class="bento-tile span-4">
               <div>
                 <div class="bento-kicker" data-i18n="b3_k">Parallel Health Gate</div>
-                <div class="bento-stat sm grad-blue">8 Sections</div>
+                <div class="bento-stat sm grad-blue">9 Sections</div>
                 <h3 class="bento-title" data-i18n="b3_t">One <code>doctor --agent</code> hand-off check.</h3>
                 <p class="bento-desc" data-i18n="b3_d">
-                  Runs graph, affected, skills, hygiene, codegen, inspect-size, proto, and IaC concurrently on one pinned snapshot and shared <code>CachingGitProvider</code>, with <code>--only</code> and <code>--skip</code> filters.
+                  Runs graph, affected, skills, hygiene, codegen, inspect-size, <code>guard</code>, proto, and IaC concurrently on one pinned snapshot and shared <code>CachingGitProvider</code>, with <code>--only</code> and <code>--skip</code> filters.
                 </p>
               </div>
             </article>
 
             <article class="bento-tile span-4">
               <div>
-                <div class="bento-kicker" data-i18n="b4_k">Graph &amp; Policy Guarantees</div>
-                <div class="bento-stat sm grad-violet">0 Cycles</div>
-                <h3 class="bento-title" data-i18n="b4_t">Tarjan SCC cycle &amp; boundary enforcement.</h3>
+                <div class="bento-kicker" data-i18n="b4_k">Verification &amp; Guard Rails</div>
+                <div class="bento-stat sm grad-violet">11 Policies</div>
+                <h3 class="bento-title" data-i18n="b4_t">AST guards, pre-edit gates &amp; 0 cycles.</h3>
                 <p class="bento-desc" data-i18n="b4_d">
-                  Catches circular project dependencies, app-to-app imports, framework/foundation internal leaks, direct edits to generated code, and dangling task prerequisites before code review.
+                  Enforces cycles, package privacy, dependency drift, editable scope, cross-boundary relative imports, Rust/TS/Python safety rules, redacted secret detection, and fast <code>guard edit</code> pre-write authorization.
                 </p>
               </div>
             </article>
@@ -1119,7 +1119,7 @@
             <article class="bento-tile span-4">
               <div>
                 <div class="bento-kicker" data-i18n="b5_k">Unified Control Plane</div>
-                <div class="bento-stat sm grad-emerald">23 Commands</div>
+                <div class="bento-stat sm grad-emerald">25 Commands</div>
                 <h3 class="bento-title" data-i18n="b5_t">Zero unsafe. Single static Rust binary.</h3>
                 <p class="bento-desc" data-i18n="b5_d">
                   Every command supports human tables and machine-readable JSON, plus Mermaid diagrams, GitHub Actions matrices, bounded repo adoption, and native shell completions.
@@ -1144,27 +1144,27 @@
           <div class="hub-tabs-bar" role="tablist" aria-label="Capabilities">
             <button class="hub-tab active" type="button" role="tab" aria-selected="true" data-tab="overview">
               <span data-i18n="tab_overview">Overview</span>
-              <span class="tab-sub">23 cmds</span>
+              <span class="tab-sub">25 cmds</span>
             </button>
             <button class="hub-tab" type="button" role="tab" aria-selected="false" data-tab="graph">
               <span data-i18n="tab_graph">Graph &amp; Policy</span>
-              <span class="tab-sub">Tarjan SCC</span>
+              <span class="tab-sub">11 rules</span>
             </button>
             <button class="hub-tab" type="button" role="tab" aria-selected="false" data-tab="affected">
               <span data-i18n="tab_affected">Affected &amp; Lockfiles</span>
               <span class="tab-sub">Cargo·pnpm·uv</span>
             </button>
             <button class="hub-tab" type="button" role="tab" aria-selected="false" data-tab="tasks">
-              <span data-i18n="tab_tasks">Tasks &amp; Cache v2</span>
-              <span class="tab-sub">BLAKE3</span>
+              <span data-i18n="tab_tasks">Tasks, Verify &amp; Cache</span>
+              <span class="tab-sub">verify·v2</span>
             </button>
             <button class="hub-tab" type="button" role="tab" aria-selected="false" data-tab="inspect">
-              <span data-i18n="tab_inspect">Code Inspection</span>
-              <span class="tab-sub">tree-sitter</span>
+              <span data-i18n="tab_inspect">Inspection &amp; Guards</span>
+              <span class="tab-sub">AST·guard</span>
             </button>
             <button class="hub-tab" type="button" role="tab" aria-selected="false" data-tab="doctor">
               <span data-i18n="tab_doctor">Doctor &amp; AI Agents</span>
-              <span class="tab-sub">8 sections</span>
+              <span class="tab-sub">9 sections</span>
             </button>
             <button class="hub-tab" type="button" role="tab" aria-selected="false" data-tab="ci">
               <span data-i18n="tab_ci">CI, Adopt &amp; Ops</span>
@@ -1180,39 +1180,39 @@
                   <tr>
                     <th data-i18n="th_domain">Domain</th>
                     <th data-i18n="th_cmds">Commands</th>
-                    <th data-i18n="th_highlights">v0.11.0 Highlights</th>
+                    <th data-i18n="th_highlights">v0.12.0 Highlights</th>
                     <th data-i18n="th_explore">Deep Dive</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr>
-                    <td><strong>Graph &amp; Policy</strong><span class="td-sub" data-i18n="ov_g_s">Discovery, edges &amp; architecture rules</span></td>
+                    <td><strong>Graph &amp; Policy</strong><span class="td-sub" data-i18n="ov_g_s">Discovery, edges &amp; 11 policy rules</span></td>
                     <td><code>graph</code> <code>explain</code> <code>lint-boundaries</code></td>
-                    <td data-i18n="ov_g_d">Parallel <code>walk_named</code> discovery, offline Cargo/Node/Python batch cache, O(N log N) graph dedup, Tarjan SCC cycle detection</td>
+                    <td data-i18n="ov_g_d">Parallel discovery, configurable <code>deny|warn|allow</code> modes, package privacy, dependency drift, editable scope &amp; Tarjan SCC cycle detection</td>
                     <td><button class="jump-btn" type="button" data-jump="graph" data-i18n="btn_inspect">Inspect →</button></td>
                   </tr>
                   <tr>
                     <td><strong>Affected &amp; PR</strong><span class="td-sub" data-i18n="ov_a_s">Change impact &amp; reviewer routing</span></td>
                     <td><code>affected</code> <code>pr summary</code></td>
-                    <td data-i18n="ov_a_d">Merge-base diffs, reverse dependency propagation, Cargo/pnpm/uv root lockfile attribution, Mermaid impact graphs</td>
+                    <td data-i18n="ov_a_d">Merge-base diffs, reverse dependency propagation, configurable <code>unowned_files</code> mode, Cargo/pnpm/uv lockfile attribution &amp; Mermaid graphs</td>
                     <td><button class="jump-btn" type="button" data-jump="affected" data-i18n="btn_inspect">Inspect →</button></td>
                   </tr>
                   <tr>
-                    <td><strong>Tasks &amp; Cache v2</strong><span class="td-sub" data-i18n="ov_t_s">DAG runner &amp; local artifact store</span></td>
-                    <td><code>run</code> <code>cache status</code> <code>cache prune</code></td>
-                    <td data-i18n="ov_t_d"><code>--fail-fast</code>, per-command timing, v2 BLAKE3 binary blob cache, scoped input hashing, memoized runtime probes</td>
+                    <td><strong>Tasks, Verify &amp; Cache</strong><span class="td-sub" data-i18n="ov_t_s">DAG runner, cache proofs &amp; store</span></td>
+                    <td><code>run</code> <code>verify</code> <code>cache status/prune</code></td>
+                    <td data-i18n="ov_t_d"><code>verify --check-only</code> cache proofs, <code>--fail-fast</code>, per-command timing, v2 BLAKE3 binary blob cache &amp; memoized runtime probes</td>
                     <td><button class="jump-btn" type="button" data-jump="tasks" data-i18n="btn_inspect">Inspect →</button></td>
                   </tr>
                   <tr>
-                    <td><strong>Code Inspection</strong><span class="td-sub" data-i18n="ov_i_s">Syntax-aware size governance</span></td>
-                    <td><code>inspect size</code></td>
-                    <td data-i18n="ov_i_d">Rust, TypeScript/TSX &amp; Python via <code>tree-sitter 0.27</code>, thread-local parser reuse, precompiled overrides, <code>--top N</code> ranking</td>
+                    <td><strong>Inspection &amp; Guards</strong><span class="td-sub" data-i18n="ov_i_s">AST safety, imports &amp; pre-edit gate</span></td>
+                    <td><code>inspect size</code> <code>inspect guard</code> <code>guard edit</code></td>
+                    <td data-i18n="ov_i_d">Cross-boundary TS/Python imports, Rust/TS/Python unsafe/panic/debug rules, redacted secrets, <code>guard edit</code> authorization &amp; <code>size --top N</code></td>
                     <td><button class="jump-btn" type="button" data-jump="inspect" data-i18n="btn_inspect">Inspect →</button></td>
                   </tr>
                   <tr>
                     <td><strong>Doctor &amp; AI</strong><span class="td-sub" data-i18n="ov_d_s">Hand-off gate &amp; agent policy</span></td>
                     <td><code>doctor</code> <code>context</code> <code>skills</code></td>
-                    <td data-i18n="ov_d_d">8-section parallel checks with <code>--only/--skip/--agent</code>, shared <code>CachingGitProvider</code>, clean <code>AGENTS.md</code> &amp; Clade skills</td>
+                    <td data-i18n="ov_d_d">9-section parallel checks incl. <code>guard</code> (<code>--only/--skip/--agent</code>), shared <code>CachingGitProvider</code>, clean <code>AGENTS.md</code> &amp; Clade skills</td>
                     <td><button class="jump-btn" type="button" data-jump="doctor" data-i18n="btn_inspect">Inspect →</button></td>
                   </tr>
                   <tr>
@@ -1258,7 +1258,7 @@
                 </div>
                 <div class="spec-box">
                   <div class="spec-k" data-i18n="sp_rules">Built-In Rules</div>
-                  <div class="spec-v">8 Policy Rules (incl. Cycle)</div>
+                  <div class="spec-v">11 Policy Rules (deny/warn/allow)</div>
                 </div>
                 <div class="spec-box">
                   <div class="spec-k" data-i18n="sp_exports">Outputs</div>
@@ -1505,11 +1505,11 @@ repoctl pr summary \
                 <pre><code id="code-run-1"># Run affected checks with concurrency and fail-fast
 repoctl run check --affected --concurrency 4 --fail-fast
 
-# Run one project without cache
-repoctl run test --project apps.catalog --no-cache
+# Execute missing/stale tasks and prove all affected checks/tests pass
+repoctl verify --base origin/main --head HEAD --tasks check,test
 
-# Dry-run execution plan
-repoctl run build --affected --dry-run</code></pre>
+# Fast read-only proof check against v2 BLAKE3 cache entries
+repoctl verify --check-only --base origin/main --head HEAD --tasks check,test</code></pre>
               </div>
               <div class="code-card">
                 <div class="code-head">
@@ -1528,37 +1528,37 @@ repoctl cache prune --all</code></pre>
             </div>
           </div>
 
-          <!-- TAB 5: CODE INSPECTION -->
+          <!-- TAB 5: CODE INSPECTION & GUARDS -->
           <div id="panel-inspect" class="tab-panel">
             <div class="feature-banner">
               <div>
-                <h3 data-i18n="i_title">Tree-Sitter Code-Size Inspection &amp; Top-N Ranking</h3>
+                <h3 data-i18n="i_title">Source Guards, Pre-Edit Gates &amp; Code-Size Inspection</h3>
                 <p data-i18n="i_desc">
-                  Measure effective lines of code (excluding comments and optional test modules) across Rust, TypeScript/TSX, and Python using <code>tree-sitter 0.27</code>. Parsers are reused per Rayon worker thread and rule overrides are precompiled once. Pass <code>--top N</code> to rank the largest files and functions across the codebase even before thresholds are exceeded.
+                  Powered by <code>tree-sitter 0.27</code> across Rust, TypeScript/TSX, and Python. <code>inspect guard</code> catches cross-project relative imports, Rust <code>unsafe</code>/<code>unwrap</code>/<code>dbg!</code>, TS <code>console.log</code>/<code>debugger</code>, Python bare <code>except:</code>/<code>breakpoint()</code>, redacted secrets, and host path leaks — paired with fast <code>guard edit</code> pre-write authorization and <code>inspect size --top N</code>.
                 </p>
                 <div class="feature-pills">
-                  <span class="pill accent">tree-sitter 0.27</span>
-                  <span class="pill emerald">Rust · TS/TSX · Python</span>
-                  <span class="pill blue">Thread-Local Parser</span>
-                  <span class="pill purple">--top N Leaderboard</span>
+                  <span class="pill accent">inspect guard</span>
+                  <span class="pill emerald">guard edit</span>
+                  <span class="pill blue">Redacted Secrets</span>
+                  <span class="pill purple">size --top N</span>
                 </div>
               </div>
               <div class="spec-grid">
                 <div class="spec-box">
-                  <div class="spec-k" data-i18n="sp_rules_i">Rules</div>
-                  <div class="spec-v mono">file · function · block</div>
+                  <div class="spec-k" data-i18n="sp_rules_i">Guard Categories</div>
+                  <div class="spec-v mono">import · unsafe · panic · debug · secret · path</div>
                 </div>
                 <div class="spec-box">
-                  <div class="spec-k" data-i18n="sp_scopes">Scopes</div>
-                  <div class="spec-v mono">changed · affected · all</div>
+                  <div class="spec-k" data-i18n="sp_scopes">Pre-Edit Gate</div>
+                  <div class="spec-v mono">guard edit --allow-project --enforce-editable</div>
                 </div>
                 <div class="spec-box">
                   <div class="spec-k" data-i18n="sp_gate">Exit Gate</div>
                   <div class="spec-v mono">--fail-on never|warning|error</div>
                 </div>
                 <div class="spec-box">
-                  <div class="spec-k" data-i18n="sp_rank">Refactoring Radar</div>
-                  <div class="spec-v mono">--top N (largest[])</div>
+                  <div class="spec-k" data-i18n="sp_rank">Size &amp; Ranking</div>
+                  <div class="spec-v mono">file · function · block · --top N</div>
                 </div>
               </div>
             </div>
@@ -1566,30 +1566,36 @@ repoctl cache prune --all</code></pre>
             <div class="usage-grid">
               <div class="code-card">
                 <div class="code-head">
-                  <span class="term-title"><span class="term-dots"><span></span><span></span><span></span></span><span data-i18n="u_ins_cli">Changed Scope &amp; Top-N Ranking</span></span>
+                  <span class="term-title"><span class="term-dots"><span></span><span></span><span></span></span><span data-i18n="u_ins_cli">Source Guards &amp; Pre-Edit Authorization</span></span>
                   <button class="copy-btn" type="button" data-copy="code-ins-1" data-i18n="copy">Copy</button>
                 </div>
-                <pre><code id="code-ins-1"># Gate PR diffs on oversized files/functions
-repoctl inspect size \
-  --scope changed --base origin/main --head HEAD \
-  --fail-on warning
+                <pre><code id="code-ins-1"># Authorize paths before an agent writes to disk
+repoctl guard edit --allow-project apps.catalog --enforce-editable \
+  apps/catalog/api/src/lib.rs
+
+# Run AST boundary, safety, debug &amp; redacted secret guards on diff
+repoctl inspect guard --scope changed --base origin/main --head HEAD
 
 # Surface the top 15 largest files and functions repo-wide
 repoctl inspect size --scope all --top 15</code></pre>
               </div>
               <div class="code-card">
                 <div class="code-head">
-                  <span class="term-title"><span class="term-dots"><span></span><span></span><span></span></span><span data-i18n="u_ins_cfg">Path Overrides in repo.yaml</span></span>
+                  <span class="term-title"><span class="term-dots"><span></span><span></span><span></span></span><span data-i18n="u_ins_cfg">Policy Modes &amp; Overrides in repo.yaml</span></span>
                   <button class="copy-btn" type="button" data-copy="code-ins-2" data-i18n="copy">Copy</button>
                 </div>
-                <pre><code id="code-ins-2">inspection:
+                <pre><code id="code-ins-2">policies:
+  package_privacy: { mode: deny }
+  dependency_drift: { mode: deny }
+  unowned_files: { mode: warn }
+  editable_scope: { mode: allow }
+
+inspection:
   code_size:
     enabled: true
-    generated_code: skip
     overrides:
       - paths: ["apps/*/src/cli/**"]
-        rules:
-          function: { max_lines: 180 }</code></pre>
+        rules: { function: { max_lines: 180 } }</code></pre>
               </div>
             </div>
           </div>
@@ -1600,19 +1606,19 @@ repoctl inspect size --scope all --top 15</code></pre>
               <div>
                 <h3 data-i18n="d_title">Parallel Doctor Gate &amp; Agent-Native Context</h3>
                 <p data-i18n="d_desc">
-                  <code>repoctl doctor</code> pins one <code>RepoSnapshot</code> and one memoized <code>CachingGitProvider</code>, then executes up to 8 read-only checks concurrently. Use <code>--agent</code> for concise edit-focused output, <code>--only</code>/<code>--skip</code> to target fast subsets, <code>context</code> to generate byte-bounded project packs, and <code>skills sync</code> for committed <code>.agents/skills</code> or Clade-neutral skill directories.
+                  <code>repoctl doctor</code> pins one <code>RepoSnapshot</code> and one memoized <code>CachingGitProvider</code>, then executes up to 9 read-only checks concurrently (including source-level <code>guard</code>). Use <code>--agent</code> for concise edit-focused output, <code>--only</code>/<code>--skip</code> to target fast subsets, <code>guard edit</code> before writes, and <code>context</code> for bounded project packs.
                 </p>
                 <div class="feature-pills">
                   <span class="pill accent">doctor --agent</span>
                   <span class="pill emerald">--only / --skip</span>
                   <span class="pill blue">CachingGitProvider</span>
-                  <span class="pill purple">Clade Neutral Skills</span>
+                  <span class="pill purple">guard section</span>
                 </div>
               </div>
               <div class="spec-grid">
                 <div class="spec-box">
                   <div class="spec-k" data-i18n="sp_sections">Doctor Sections</div>
-                  <div class="spec-v mono">graph · affected · skills · hygiene · codegen · inspect-size · proto · iac</div>
+                  <div class="spec-v mono">graph · affected · skills · hygiene · codegen · inspect-size · guard · proto · iac</div>
                 </div>
                 <div class="spec-box">
                   <div class="spec-k" data-i18n="sp_ai">Agent Instructions</div>
@@ -1815,13 +1821,13 @@ repoctl ops verify --plan target/repoctl/ops-plan.json</code></pre>
               <pre><code id="wsTree">repoctl/
 ├── crates/
 │   ├── core/             # Domain models, diagnostics, YAML parser &amp; infrastructure-neutral ports
-│   ├── repoctl-engine/   # Parallel walk_named discovery, offline Cargo/Node/Python inspectors, graph &amp; policies
-│   ├── repoctl-runner/   # Affected engine, Cargo/pnpm/uv lockfile attribution, DAG runner, v2 blob cache, CI/Ops
-│   ├── repoctl-inspect/  # Tree-sitter 0.27 Rust/TS/Python code-size inspector &amp; top-N leaderboard
+│   ├── repoctl-engine/   # Parallel walk_named discovery, offline Cargo/Node/Python inspectors, graph &amp; 11 policies
+│   ├── repoctl-runner/   # Affected engine, Cargo/pnpm/uv lockfile attribution, DAG runner, verify &amp; v2 blob cache
+│   ├── repoctl-inspect/  # Tree-sitter 0.27 Rust/TS/Python code-size inspector, top-N ranker &amp; source safety guards
 │   ├── repoctl-scaffold/ # Repo init, project scaffolding, MiniJinja 3.1 templates &amp; skill sync
-│   └── repoctl/          # Public typed facade (Repoctl), parallel 8-section doctor, adoption &amp; hygiene
+│   └── repoctl/          # Public typed facade (Repoctl), parallel 9-section doctor, guard edit, adoption &amp; hygiene
 └── apps/
-    └── repoctl-cli/      # Single `repoctl` binary (23 command groups, interactive prompts &amp; shell completions)</code></pre>
+    └── repoctl-cli/      # Single `repoctl` binary (25 command groups, interactive prompts &amp; shell completions)</code></pre>
             </div>
           </div>
         </div>
@@ -1880,19 +1886,21 @@ repoctl new foundation identity \\
   --owner @identity`
         },
         daily: {
-          en: "Routine Validation, Doctor & Code-Size Inspection",
-          zh: "日常校验、Doctor 体检与代码尺寸审查",
-          code: `# Parallel 8-section hand-off gate (edit-focused output)
+          en: "Guard Rails, Doctor & Cache-Proved Verification",
+          zh: "护栏门禁、Doctor 体检与缓存验证闭环",
+          code: `# Fast pre-edit authorization before writing files
+repoctl guard edit --allow-project apps.catalog --enforce-editable apps/catalog/api/src/lib.rs
+
+# Parallel 9-section hand-off gate (edit-focused output)
 repoctl doctor --agent
-repoctl doctor --only graph,skills,hygiene
+repoctl doctor --only graph,guard,skills,hygiene
 
-# Validate boundaries & detect circular project dependencies
-repoctl graph validate
-repoctl explain apps.catalog
+# Run AST cross-boundary, safety & redacted secret guards on diff
+repoctl inspect guard --scope changed --base origin/main --head HEAD --fail-on error
 
-# Inspect changed files or rank the top 10 largest items
-repoctl inspect size --scope changed --base origin/main --head HEAD --fail-on warning
-repoctl inspect size --scope all --top 10`
+# Prove every required affected task passes for the current v2 cache fingerprint
+repoctl verify --base origin/main --head HEAD --tasks check,test
+repoctl verify --check-only --base origin/main --head HEAD --tasks check,test`
         },
         cache: {
           en: "Affected Tasks, Fail-Fast, Cache v2 & CI Matrix",
@@ -1946,9 +1954,9 @@ workspaces:
         nav_arch: "系统架构",
         hero_kicker: "纯 Rust 2024 · 零 unsafe · 功能型 Monorepo 控制面",
         hero_title: '一张可验证的依赖图，<span class="hero-accent">统一人类、CI 与 Agent。</span>',
-        hero_lead: "<code>repoctl</code> 将功能型 Monorepo 收敛为同一套离线可验证模型：项目边界、Cargo/pnpm/uv 锁文件归因、v2 内容寻址任务缓存、tree-sitter 代码尺寸审查与 8 模块并行体检门禁。",
+        hero_lead: "<code>repoctl</code> 将功能型 Monorepo 收敛为同一套离线可验证模型：11 条清单与边界策略、源码级 AST 安全卫士、写前路径门禁、缓存可证明验证闭环、Cargo/pnpm/uv 锁文件归因与 9 模块并行体检。",
         hero_cta_start: "立即开始",
-        hero_cta_explore: "浏览 23 组命令",
+        hero_cta_explore: "浏览 25 组命令",
         hero_cta_gh: "查看 GitHub →",
         hero_caption: "单一纯 Rust 二进制 · 支持 macOS 与 Linux · 原生 zsh / bash / fish 补全",
         copy: "复制",
@@ -1962,42 +1970,42 @@ workspaces:
         b1_bar1_v: "仅触发实际消费该项目集合",
         b1_bar2: "传统根锁文件粗粒度通配规则",
         b1_bar2_v: "100% 全仓项目重建",
-        b2_k: "v2 内容寻址任务缓存",
-        b2_t: "BLAKE3 去重二进制 Blob + 命令行清理。",
-        b2_d: "产物以原始二进制形式原子写入 <code>.repoctl/cache/blobs/</code>，元数据极度轻量，配合依赖子树扫描、探针记忆化与 <code>repoctl cache status</code> / <code>prune</code>。",
+        b2_k: "v2 缓存与验证闭环",
+        b2_t: "去重二进制 Blob + <code>verify --check-only</code>。",
+        b2_d: "产物以原始二进制形式原子写入 <code>.repoctl/cache/blobs/</code>。<code>repoctl verify</code> 基于当前输入指纹证明所有受影响任务已通过，支持复用缓存或只读核验。",
         b3_k: "并行健康体检门禁",
         b3_t: "一条 <code>doctor --agent</code> 完成交付前把关。",
-        b3_d: "共享同一份 <code>RepoSnapshot</code> 与 <code>CachingGitProvider</code> 并行跑完 8 项只读检查，支持 <code>--only</code> 与 <code>--skip</code> 按需裁剪。",
-        b4_k: "依赖图与策略保障",
-        b4_t: "Tarjan SCC 循环依赖与架构边界拦截。",
-        b4_d: "在合入前自动发现项目级循环依赖、跨 App 引用、框架/基础服务内部泄漏、生成代码手改与悬空任务前置依赖。",
+        b3_d: "共享同一份 <code>RepoSnapshot</code> 与 <code>CachingGitProvider</code> 并行跑完 9 项只读检查（含 <code>guard</code>），支持 <code>--only</code> 与 <code>--skip</code> 按需裁剪。",
+        b4_k: "验证与安全护栏",
+        b4_t: "AST 卫士、写前门禁与零循环依赖。",
+        b4_d: "覆盖循环依赖、包私有性保护、依赖漂移、可编辑范围、跨边界相对导入、Rust/TS/Python 安全规则、脱敏密钥检测与毫秒级 <code>guard edit</code> 写前授权。",
         b5_k: "统一工程控制面",
         b5_t: "零 unsafe，单一静态 Rust 二进制。",
         b5_d: "全命令同时支持人类可读表格与 JSON，内置 Mermaid 拓扑导出、GitHub Actions 矩阵、有界安全迁移与原生 Shell 补全。",
         hub_eyebrow: "交互式能力展厅",
         hub_title: "Monorepo 治理所需，一套模型全覆盖。",
-        hub_desc: "切换下方标签页，深入了解 <code>repoctl</code> 的依赖图策略、多语言锁文件归因、v2 缓存、代码尺寸审查、并行体检与 CI/运维能力。",
+        hub_desc: "切换下方标签页，深入了解 <code>repoctl</code> 的 11 条策略护栏、多语言锁文件归因、v2 缓存验证闭环、源码安全卫士、9 模块并行体检与 CI/运维能力。",
         tab_overview: "能力总览",
         tab_graph: "依赖图与策略",
         tab_affected: "影响与锁文件",
-        tab_tasks: "任务与 v2 缓存",
-        tab_inspect: "代码尺寸检查",
+        tab_tasks: "任务、验证与缓存",
+        tab_inspect: "代码审查与卫士",
         tab_doctor: "体检与 AI 协作",
         tab_ci: "CI、迁移与运维",
         th_domain: "能力域",
         th_cmds: "核心命令",
-        th_highlights: "v0.11.0 关键特性",
+        th_highlights: "v0.12.0 关键特性",
         th_explore: "查看详情",
-        ov_g_s: "发现、依赖边与架构边界",
-        ov_g_d: "并行 <code>walk_named</code> 发现、离线 Cargo/Node/Python 批量缓存、O(N log N) 图去重、Tarjan SCC 循环依赖检测",
+        ov_g_s: "发现、依赖边与 11 条策略规则",
+        ov_g_d: "并行发现、可配置 <code>deny|warn|allow</code> 模式、包私有性保护、依赖漂移、可编辑范围与 Tarjan SCC 循环依赖检测",
         ov_a_s: "变更范围与 Reviewer 路由",
-        ov_a_d: "基于 merge-base 的 diff、反向依赖传播、Cargo/pnpm/uv 根锁文件精准归因、Mermaid 影响图",
-        ov_t_s: "DAG 调度与本地缓存库",
-        ov_t_d: "<code>--fail-fast</code>、单命令耗时统计、v2 BLAKE3 二进制 Blob 缓存、子树收窄输入哈希、探针记忆化",
-        ov_i_s: "语法感知代码体积治理",
-        ov_i_d: "基于 <code>tree-sitter 0.27</code> 支持 Rust / TS / Python，线程复用解析器、预编译覆写、<code>--top N</code> 排行榜",
+        ov_a_d: "基于 merge-base 的 diff、反向依赖传播、可配置 <code>unowned_files</code> 模式、Cargo/pnpm/uv 锁文件归因与 Mermaid 影响图",
+        ov_t_s: "DAG 调度、缓存证明与本地库",
+        ov_t_d: "<code>verify --check-only</code> 缓存证明、<code>--fail-fast</code>、单命令耗时统计、v2 BLAKE3 二进制 Blob 缓存与探针记忆化",
+        ov_i_s: "AST 安全卫士、跨边界导入与写前门禁",
+        ov_i_d: "跨边界 TS/Python 相对导入、Rust/TS/Python 安全规则、脱敏密钥泄漏、<code>guard edit</code> 写前授权与 <code>size --top N</code>",
         ov_d_s: "交付前门禁与 Agent 约束",
-        ov_d_d: "8 模块并行体检（<code>--only/--skip/--agent</code>）、共享 <code>CachingGitProvider</code>、精简 <code>AGENTS.md</code> 与 Clade 技能同步",
+        ov_d_d: "含 <code>guard</code> 在内的 9 模块并行体检（<code>--only/--skip/--agent</code>）、共享 <code>CachingGitProvider</code> 与干净的技能同步",
         ov_c_s: "流水线、仓库迁移与基础设施",
         ov_c_d: "可执行 GitHub Actions 矩阵、有界安全迁入、Buf 兼容性校验、无副作用 IaC 与运维计划",
         ov_s_s: "初始化、模板与补全",
@@ -2037,16 +2045,16 @@ workspaces:
         sp_rt_v: "共享 Tokio + 探针缓存",
         u_run_cli: "受影响任务并发执行",
         u_cache_cli: "缓存统计与清理",
-        i_title: "Tree-Sitter 代码尺寸审查与 Top-N 排行",
-        i_desc: "基于 <code>tree-sitter 0.27</code> 精确计算 Rust、TypeScript/TSX 与 Python 的有效代码行数（排除注释与可选测试块）。Rayon 工作线程内复用解析器并预编译路径覆写规则；传入 <code>--top N</code> 可在未超限时也主动输出全仓最大的文件与函数排行。",
-        sp_rules_i: "检查维度",
-        sp_scopes: "扫描范围",
+        i_title: "源码安全卫士、写前路径门禁与代码尺寸审查",
+        i_desc: "基于 <code>tree-sitter 0.27</code> 覆盖 Rust、TypeScript/TSX 与 Python。<code>inspect guard</code> 拦截跨项目相对导入、Rust <code>unsafe</code>/<code>unwrap</code>/<code>dbg!</code>、TS <code>console.log</code>/<code>debugger</code>、Python 裸 <code>except:</code>/<code>breakpoint()</code>、脱敏密钥与本机路径泄漏；配合毫秒级 <code>guard edit</code> 写前授权与 <code>inspect size --top N</code> 排行。",
+        sp_rules_i: "卫士类别",
+        sp_scopes: "写前门禁",
         sp_gate: "门禁退出码",
-        sp_rank: "重构雷达",
-        u_ins_cli: "变更检查与 Top-N 排行",
-        u_ins_cfg: "repo.yaml 路径级覆写配置",
-        d_title: "8 模块并行体检与 Agent 原生协作",
-        d_desc: "<code>repoctl doctor</code> 固定单份 <code>RepoSnapshot</code> 与记忆化 <code>CachingGitProvider</code>，并行执行 8 项只读检查。使用 <code>--agent</code> 仅输出需要修改的诊断，用 <code>--only</code> / <code>--skip</code> 精选子集，并通过 <code>context</code> 生成字节有界的项目上下文包。",
+        sp_rank: "尺寸与排行",
+        u_ins_cli: "源码卫士与写前路径授权",
+        u_ins_cfg: "repo.yaml 策略模式与规则覆写",
+        d_title: "9 模块并行体检与 Agent 原生协作",
+        d_desc: "<code>repoctl doctor</code> 固定单份 <code>RepoSnapshot</code> 与记忆化 <code>CachingGitProvider</code>，并行执行含源码 <code>guard</code> 在内的 9 项只读检查。使用 <code>--agent</code> 仅输出需要修改的诊断，用 <code>--only</code> / <code>--skip</code> 精选子集，写前用 <code>guard edit</code> 校验路径。",
         sp_sections: "体检模块",
         sp_ai: "指令文件来源",
         sp_skills: "技能同步目录",

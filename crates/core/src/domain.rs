@@ -1157,7 +1157,7 @@ impl RepoManifest {
 }
 
 /// Repo-level policy configuration.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepoPolicySet {
     /// Cross-app dependency policy mode.
@@ -1166,8 +1166,44 @@ pub struct RepoPolicySet {
     pub framework_internal_dependency: PolicyMode,
     /// Generated-code direct-edit policy mode.
     pub generated_code_direct_edit: PolicyMode,
+    /// Package privacy (`publish = false` / `"private": true`) policy mode for non-public
+    /// projects.
+    #[serde(default = "default_warn_policy")]
+    pub package_privacy: PolicyMode,
+    /// Undeclared cross-project workspace dependency drift policy mode.
+    #[serde(default = "default_warn_policy")]
+    pub dependency_drift: PolicyMode,
+    /// Unowned changed-file policy mode.
+    #[serde(default = "default_warn_policy")]
+    pub unowned_files: PolicyMode,
+    /// Project `ai.editable` scope enforcement mode.
+    #[serde(default = "default_allow_policy")]
+    pub editable_scope: PolicyMode,
     /// Required owners for production changes.
     pub prod_change_required_owners: Vec<OwnerHandle>,
+}
+
+impl Default for RepoPolicySet {
+    fn default() -> Self {
+        Self {
+            cross_app_dependency: PolicyMode::Deny,
+            framework_internal_dependency: PolicyMode::Deny,
+            generated_code_direct_edit: PolicyMode::Deny,
+            package_privacy: PolicyMode::Warn,
+            dependency_drift: PolicyMode::Warn,
+            unowned_files: PolicyMode::Warn,
+            editable_scope: PolicyMode::Allow,
+            prod_change_required_owners: Vec::new(),
+        }
+    }
+}
+
+fn default_warn_policy() -> PolicyMode {
+    PolicyMode::Warn
+}
+
+fn default_allow_policy() -> PolicyMode {
+    PolicyMode::Allow
 }
 
 /// Policy enforcement mode.
@@ -3080,6 +3116,230 @@ pub struct CachePruneReport {
     pub remaining_bytes: u64,
     /// Whether this was a dry run.
     pub dry_run: bool,
+}
+
+/// Request for source-level boundary and safety guard inspection.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeGuardRequest {
+    /// Optional starting path or explicit repo root.
+    pub repo: Option<PathBuf>,
+    /// Scan scope.
+    pub scope: CodeSizeScope,
+    /// Optional base git ref.
+    pub base: Option<String>,
+    /// Optional head git ref.
+    pub head: Option<String>,
+    /// Explicit changed source files.
+    pub changed_files: Vec<RepoRelativePath>,
+    /// Optional language filter.
+    pub languages: Vec<CodeLanguage>,
+    /// Include test files and inline test modules for non-secret checks.
+    #[serde(default)]
+    pub include_tests: bool,
+    /// Process exit behavior.
+    pub fail_on: InspectionFailOn,
+}
+
+/// Category of a source-level code guard finding.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CodeGuardCategory {
+    /// Cross-project relative import bypassing declared boundaries.
+    CrossBoundaryImport,
+    /// Unsafe block or unsafe function in production Rust source.
+    UnsafeCode,
+    /// Panic-prone call (`unwrap`, `expect`, `todo!`, `unimplemented!`) in production code.
+    PanicRisk,
+    /// Debug output or breakpoint left in production source.
+    DebugLeftover,
+    /// High-confidence secret or private key pattern.
+    SecretLeak,
+    /// Host-specific absolute path hardcoded in source.
+    AbsolutePathLeak,
+}
+
+/// One source-level code guard finding.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeGuardFinding {
+    /// Guard category.
+    pub category: CodeGuardCategory,
+    /// Stable diagnostic code.
+    pub rule: String,
+    /// Diagnostic severity.
+    pub severity: Severity,
+    /// Repo-relative source path.
+    pub path: RepoRelativePath,
+    /// Owning project when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectName>,
+    /// Source language when applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<CodeLanguage>,
+    /// 1-based line number.
+    pub line: NonZeroU32,
+    /// Human-readable message.
+    pub message: String,
+    /// Optional redacted or short source snippet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    /// Optional remediation help.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
+}
+
+/// Report produced by `inspect guard`.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeGuardReport {
+    /// Scan scope.
+    pub scope: CodeSizeScope,
+    /// Optional base git ref.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// Optional head git ref.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    /// Number of files scanned.
+    pub files_scanned: u64,
+    /// Guard findings sorted deterministically.
+    pub findings: Vec<CodeGuardFinding>,
+    /// Operational diagnostics.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Scan duration in milliseconds.
+    pub duration_millis: u64,
+}
+
+/// Request for fast pre-edit path authorization (`repoctl guard edit`).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardEditRequest {
+    /// Optional starting path or explicit repo root.
+    pub repo: Option<PathBuf>,
+    /// Candidate repo-relative paths intended to be edited.
+    pub paths: Vec<RepoRelativePath>,
+    /// Optional allowlist of project names authorized for the current task.
+    #[serde(default)]
+    pub allow_projects: Vec<ProjectName>,
+    /// Permit editing high-risk production IaC or `core-infra` paths.
+    #[serde(default)]
+    pub allow_prod_iac: bool,
+    /// Enforce project `ai.editable` globs when declared.
+    #[serde(default)]
+    pub enforce_editable: bool,
+}
+
+/// Pre-edit guard decision for a single path.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardEditDecision {
+    /// Checked repo-relative path.
+    pub path: RepoRelativePath,
+    /// Whether editing this path is permitted.
+    pub allowed: bool,
+    /// Owning project when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_project: Option<ProjectName>,
+    /// Blocking reasons when `allowed` is false.
+    pub reasons: Vec<Diagnostic>,
+}
+
+/// Report produced by `repoctl guard edit`.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardEditReport {
+    /// Whether every checked path is allowed.
+    pub allowed: bool,
+    /// Per-path decisions.
+    pub decisions: Vec<GuardEditDecision>,
+    /// Aggregated blocking diagnostics.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Request for cache-aware task verification (`repoctl verify`).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyRequest {
+    /// Optional starting path or explicit repo root.
+    pub repo: Option<PathBuf>,
+    /// Optional base git ref.
+    pub base: Option<String>,
+    /// Optional head git ref.
+    pub head: Option<String>,
+    /// Explicit changed files.
+    pub changed_files: Vec<RepoRelativePath>,
+    /// Requested task names (defaults to `check`, `test` when empty).
+    pub tasks: Vec<TaskName>,
+    /// Optional explicit project filter (bypasses affected calculation when non-empty).
+    pub projects: Vec<ProjectName>,
+    /// Only check existing v2 cache proofs without executing missing tasks.
+    #[serde(default)]
+    pub check_only: bool,
+    /// Stop executing remaining tasks after the first failure.
+    #[serde(default)]
+    pub fail_fast: bool,
+    /// Maximum task concurrency when executing missing tasks.
+    pub concurrency: Option<NonZeroU32>,
+}
+
+/// Verification status for one required task.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VerifyTaskStatus {
+    /// Validated passing v2 cache entry matched the current input fingerprint.
+    CachedPass,
+    /// Executed during this verify run and succeeded.
+    ExecutedPass,
+    /// No valid passing v2 cache entry matched under `--check-only`.
+    MissingCache,
+    /// Task does not enable caching, so `--check-only` cannot prove it passed.
+    Uncacheable,
+    /// Task failed during verification.
+    Failed,
+    /// Task was skipped because of prerequisite failure or `--fail-fast`.
+    Skipped,
+}
+
+/// Per-task verification record.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyTaskResult {
+    /// Project id.
+    pub project: ProjectName,
+    /// Workspace id.
+    pub workspace: WorkspaceName,
+    /// Task id.
+    pub task: TaskName,
+    /// Verification outcome.
+    pub status: VerifyTaskStatus,
+    /// Current cache key fingerprint when cache is enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_key: Option<String>,
+    /// Execution duration in milliseconds when run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_millis: Option<u64>,
+    /// Optional detail or next-step command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Verification report produced by `repoctl verify`.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyReport {
+    /// Whether every required affected task is verified as passing.
+    pub verified: bool,
+    /// Whether `--check-only` was requested.
+    pub check_only: bool,
+    /// Affected (or explicitly targeted) projects included in verification.
+    pub affected_projects: Vec<ProjectName>,
+    /// Per-task verification outcomes.
+    pub results: Vec<VerifyTaskResult>,
+    /// Actionable diagnostics for unverified or failing tasks.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Total verification duration in milliseconds.
+    pub duration_millis: u64,
 }
 
 /// Overall doctor status.

@@ -734,7 +734,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "repoctl"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "blake3",
  "camino",
@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "repoctl-cli"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "repoctl-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "camino",
  "globset",
@@ -782,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "repoctl-engine"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "camino",
  "cargo_metadata",
@@ -797,7 +797,7 @@ dependencies = [
 
 [[package]]
 name = "repoctl-inspect"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "camino",
  "globset",
@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "repoctl-runner"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "blake3",
  "camino",
@@ -834,7 +834,7 @@ dependencies = [
 
 [[package]]
 name = "repoctl-scaffold"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "camino",
  "minijinja",

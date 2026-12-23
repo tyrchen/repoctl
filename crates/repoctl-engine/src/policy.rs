@@ -1,15 +1,21 @@
+// Policy checks run synchronously during CLI validation, never inside async request handlers.
+#![allow(clippy::disallowed_methods)]
+
 //! Boundary policy rules.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs,
     sync::OnceLock,
 };
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use repoctl_core::{
-    Diagnostic, EdgeKind, PolicyContext, PolicyRule, ProjectKind, ProjectManifest,
-    RepoRelativePath, RepoSnapshot, RepoctlError,
+    DependencyTarget, Diagnostic, EdgeKind, PolicyContext, PolicyMode, PolicyRule, ProjectKind,
+    ProjectManifest, RepoRelativePath, RepoSnapshot, RepoctlError, Visibility, WorkspaceLanguage,
 };
+use serde_json::Value;
+use toml_edit::{DocumentMut, Item};
 
 /// Evaluates the default v0.2 policy rule set.
 pub struct PolicyEngine {
@@ -33,7 +39,10 @@ impl Default for PolicyEngine {
                 Box::new(FrameworkFacadeOnlyRule),
                 Box::new(FoundationPublicClientOnlyRule),
                 Box::new(DependencyCycleRule),
+                Box::new(DependencyDriftRule),
+                Box::new(PackagePrivacyRule),
                 Box::new(GeneratedCodeReadonlyRule),
+                Box::new(EditableScopeRule),
                 Box::new(HighRiskIacRule),
                 Box::new(TaskPrerequisiteRule),
             ],
@@ -90,6 +99,10 @@ impl PolicyRule for CrossAppDependencyRule {
     }
 
     fn evaluate(&self, context: &PolicyContext<'_>) -> Result<Vec<Diagnostic>, RepoctlError> {
+        let mode = &context.snapshot.repo_manifest.policies.cross_app_dependency;
+        if *mode == PolicyMode::Allow {
+            return Ok(Vec::new());
+        }
         let projects = projects_by_node(context.snapshot);
         let mut diagnostics = Vec::new();
         for edge in &context.snapshot.graph.edges {
@@ -103,7 +116,8 @@ impl PolicyRule for CrossAppDependencyRule {
                 continue;
             };
             if source.kind == ProjectKind::App && target.kind == ProjectKind::App {
-                diagnostics.push(policy_error(
+                diagnostics.push(policy_diagnostic(
+                    mode,
                     "policy.cross_app_dependency",
                     format!(
                         "app `{}` must not depend on app `{}`",
@@ -179,6 +193,14 @@ impl PolicyRule for FrameworkFacadeOnlyRule {
     }
 
     fn evaluate(&self, context: &PolicyContext<'_>) -> Result<Vec<Diagnostic>, RepoctlError> {
+        let mode = &context
+            .snapshot
+            .repo_manifest
+            .policies
+            .framework_internal_dependency;
+        if *mode == PolicyMode::Allow {
+            return Ok(Vec::new());
+        }
         let projects = projects_by_node(context.snapshot);
         let mut diagnostics = Vec::new();
         for edge in &context.snapshot.graph.edges {
@@ -191,7 +213,8 @@ impl PolicyRule for FrameworkFacadeOnlyRule {
             if source.kind != ProjectKind::App {
                 continue;
             }
-            diagnostics.push(policy_error(
+            diagnostics.push(policy_diagnostic(
+                mode,
                 "policy.framework_internal_dependency",
                 format!(
                     "app `{}` must depend on framework facades only",
@@ -394,6 +417,222 @@ fn strongly_connected_components<'a>(
     state.components
 }
 
+/// Reports workspace-discovered cross-project dependencies missing from `project.yaml`.
+#[derive(Clone, Debug, Default)]
+pub struct DependencyDriftRule;
+
+impl PolicyRule for DependencyDriftRule {
+    fn name(&self) -> &'static str {
+        "no-undeclared-dependency-drift"
+    }
+
+    fn evaluate(&self, context: &PolicyContext<'_>) -> Result<Vec<Diagnostic>, RepoctlError> {
+        let mode = &context.snapshot.repo_manifest.policies.dependency_drift;
+        if *mode == PolicyMode::Allow {
+            return Ok(Vec::new());
+        }
+        let projects = projects_by_node(context.snapshot);
+        let mut declared: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for project in &context.snapshot.projects {
+            let entry = declared.entry(project.name.as_str()).or_default();
+            for dependency in &project.depends_on {
+                if let DependencyTarget::Project(target) = &dependency.target {
+                    entry.insert(target.as_str());
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        let mut diagnostics = Vec::new();
+        for edge in &context.snapshot.graph.edges {
+            if !is_project_dependency_edge(&edge.kind) {
+                continue;
+            }
+            let (Some(source), Some(target)) = (projects.get(&edge.from), projects.get(&edge.to))
+            else {
+                continue;
+            };
+            let is_declared = declared
+                .get(source.name.as_str())
+                .is_some_and(|targets| targets.contains(target.name.as_str()));
+            if is_declared {
+                continue;
+            }
+            if !seen.insert((source.name.as_str(), target.name.as_str())) {
+                continue;
+            }
+            diagnostics.push(
+                policy_diagnostic(
+                    mode,
+                    "policy.undeclared_dependency",
+                    format!(
+                        "project `{}` imports `{}` in workspace manifests without declaring it in \
+                         `depends_on`",
+                        source.name, target.name
+                    ),
+                    source,
+                    edge.evidence.clone(),
+                )
+                .with_help(format!(
+                    "add `{}` to `depends_on` in `{}` or remove the workspace dependency",
+                    target.name, source.source
+                )),
+            );
+        }
+        Ok(diagnostics)
+    }
+}
+
+/// Ensures non-public projects keep package publishing disabled (`publish = false` /
+/// `"private": true`).
+#[derive(Clone, Debug, Default)]
+pub struct PackagePrivacyRule;
+
+impl PolicyRule for PackagePrivacyRule {
+    fn name(&self) -> &'static str {
+        "non-public-package-privacy"
+    }
+
+    fn evaluate(&self, context: &PolicyContext<'_>) -> Result<Vec<Diagnostic>, RepoctlError> {
+        let mode = &context.snapshot.repo_manifest.policies.package_privacy;
+        if *mode == PolicyMode::Allow {
+            return Ok(Vec::new());
+        }
+        let mut diagnostics = Vec::new();
+        for project in &context.snapshot.projects {
+            if project.visibility == Visibility::Public {
+                continue;
+            }
+            for workspace in &project.workspaces {
+                let Ok(rel) = project.path.join_project(&workspace.manifest) else {
+                    continue;
+                };
+                let abs = context.snapshot.root.join(&rel);
+                if !abs.is_file() {
+                    continue;
+                }
+                let Ok(text) = fs::read_to_string(abs.as_std_path()) else {
+                    continue;
+                };
+                match workspace.language {
+                    WorkspaceLanguage::Rust => {
+                        if let Ok(doc) = text.parse::<DocumentMut>()
+                            && let Some(package) = doc.get("package").and_then(Item::as_table_like)
+                        {
+                            let is_private = match package.get("publish") {
+                                Some(item) if item.as_bool() == Some(false) => true,
+                                Some(item) => item.as_array().is_some_and(|arr| arr.is_empty()),
+                                None => false,
+                            };
+                            if !is_private {
+                                diagnostics.push(
+                                    mode_diagnostic(
+                                        mode,
+                                        "policy.package_privacy",
+                                        format!(
+                                            "non-public Rust package `{rel}` in `{}` is missing \
+                                             `publish = false`",
+                                            project.name
+                                        ),
+                                    )
+                                    .with_path(rel.as_str())
+                                    .with_project(project.name.as_str())
+                                    .with_workspace(workspace.name.as_str())
+                                    .with_help(
+                                        "add `publish = false` under `[package]` or set project \
+                                         `visibility: public`",
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    WorkspaceLanguage::TypeScript => {
+                        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text)
+                            && map.get("private").and_then(Value::as_bool) != Some(true)
+                        {
+                            diagnostics.push(
+                                mode_diagnostic(
+                                    mode,
+                                    "policy.package_privacy",
+                                    format!(
+                                        "non-public Node package `{rel}` in `{}` is missing \
+                                         `\"private\": true`",
+                                        project.name
+                                    ),
+                                )
+                                .with_path(rel.as_str())
+                                .with_project(project.name.as_str())
+                                .with_workspace(workspace.name.as_str())
+                                .with_help(
+                                    "add `\"private\": true` to `package.json` or set project \
+                                     `visibility: public`",
+                                ),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(diagnostics)
+    }
+}
+
+/// Checks changed files against declared project `ai.editable` boundaries when enabled.
+#[derive(Clone, Debug, Default)]
+pub struct EditableScopeRule;
+
+impl PolicyRule for EditableScopeRule {
+    fn name(&self) -> &'static str {
+        "project-editable-scope"
+    }
+
+    fn evaluate(&self, context: &PolicyContext<'_>) -> Result<Vec<Diagnostic>, RepoctlError> {
+        let mode = &context.snapshot.repo_manifest.policies.editable_scope;
+        if *mode == PolicyMode::Allow || context.changed_files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let matchers = context
+            .snapshot
+            .projects
+            .iter()
+            .map(|project| (project, compile_project_editable_globs(project)))
+            .collect::<Vec<_>>();
+        let mut diagnostics = Vec::new();
+        for changed_file in context.changed_files {
+            let Some((project, editable_set)) = matchers
+                .iter()
+                .filter(|(project, _)| project.contains_path(changed_file))
+                .max_by_key(|(project, _)| project.path.as_str().len())
+            else {
+                continue;
+            };
+            let Some(editable_set) = editable_set else {
+                continue;
+            };
+            if !editable_set.is_match(changed_file.as_str()) {
+                diagnostics.push(
+                    mode_diagnostic(
+                        mode,
+                        "policy.outside_editable_scope",
+                        format!(
+                            "changed file `{changed_file}` is outside `ai.editable` for project \
+                             `{}`",
+                            project.name
+                        ),
+                    )
+                    .with_path(changed_file.as_str())
+                    .with_project(project.name.as_str())
+                    .with_help(format!(
+                        "restrict edits to paths listed under `ai.editable` in `{}`",
+                        project.source
+                    )),
+                );
+            }
+        }
+        Ok(diagnostics)
+    }
+}
+
 /// Denies direct edits to generated code paths.
 #[derive(Clone, Debug, Default)]
 pub struct GeneratedCodeReadonlyRule;
@@ -404,7 +643,12 @@ impl PolicyRule for GeneratedCodeReadonlyRule {
     }
 
     fn evaluate(&self, context: &PolicyContext<'_>) -> Result<Vec<Diagnostic>, RepoctlError> {
-        if context.changed_files.is_empty() {
+        let mode = &context
+            .snapshot
+            .repo_manifest
+            .policies
+            .generated_code_direct_edit;
+        if *mode == PolicyMode::Allow || context.changed_files.is_empty() {
             return Ok(Vec::new());
         }
         let generated = compile_generated_globs(context.snapshot)?;
@@ -412,7 +656,8 @@ impl PolicyRule for GeneratedCodeReadonlyRule {
         for changed_file in context.changed_files {
             if generated.is_match(changed_file.as_str()) {
                 diagnostics.push(
-                    Diagnostic::error(
+                    mode_diagnostic(
+                        mode,
                         "policy.generated_code_readonly",
                         format!("generated file `{changed_file}` must not be edited directly"),
                     )
@@ -513,19 +758,87 @@ fn projects_by_node(snapshot: &RepoSnapshot) -> BTreeMap<String, &ProjectManifes
         .collect()
 }
 
-fn policy_error(
+fn mode_diagnostic(mode: &PolicyMode, code: &'static str, message: String) -> Diagnostic {
+    match mode {
+        PolicyMode::Warn => Diagnostic::warning(code, message),
+        PolicyMode::Deny | PolicyMode::Allow => Diagnostic::error(code, message),
+    }
+}
+
+fn policy_diagnostic(
+    mode: &PolicyMode,
     code: &'static str,
     message: String,
     project: &ProjectManifest,
     evidence: Option<String>,
 ) -> Diagnostic {
-    let mut diagnostic = Diagnostic::error(code, message)
+    let mut diagnostic = mode_diagnostic(mode, code, message)
         .with_path(project.source.as_str())
         .with_project(project.name.as_str());
     if let Some(evidence) = evidence {
         diagnostic = diagnostic.with_help(format!("offending dependency: {evidence}"));
     }
     diagnostic
+}
+
+fn policy_error(
+    code: &'static str,
+    message: String,
+    project: &ProjectManifest,
+    evidence: Option<String>,
+) -> Diagnostic {
+    policy_diagnostic(&PolicyMode::Deny, code, message, project, evidence)
+}
+
+/// Returns whether a repo-relative path matches high-risk infrastructure (`core-infra` or prod
+/// stacks).
+pub fn is_high_risk_iac_path(path: &RepoRelativePath) -> Result<bool, RepoctlError> {
+    Ok(high_risk_iac_globs()?.is_match(path.as_str()))
+}
+
+/// Compiles the global generated-code patterns combined with every project's `ai.do_not_edit`
+/// globs.
+pub fn compile_generated_globs(snapshot: &RepoSnapshot) -> Result<GlobSet, RepoctlError> {
+    let mut builder = GlobSetBuilder::new();
+    let global = Glob::new("**/generated/**").map_err(|error| {
+        RepoctlError::Internal(format!("invalid built-in glob `**/generated/**`: {error}"))
+    })?;
+    builder.add(global);
+    for project in &snapshot.projects {
+        for pattern in &project.ai.do_not_edit {
+            let full_pattern = if project.path.as_str() == "." {
+                pattern.as_str().to_string()
+            } else {
+                format!("{}/{}", project.path, pattern.as_str())
+            };
+            if let Ok(glob) = Glob::new(&full_pattern) {
+                builder.add(glob);
+            }
+        }
+    }
+    builder
+        .build()
+        .map_err(|error| RepoctlError::Internal(format!("failed to build glob set: {error}")))
+}
+
+/// Compiles a project's `ai.editable` globs into a repo-relative [`GlobSet`], or `None` if the
+/// project declares no `ai.editable` globs.
+pub fn compile_project_editable_globs(project: &ProjectManifest) -> Option<GlobSet> {
+    if project.ai.editable.is_empty() {
+        return None;
+    }
+    let mut builder = GlobSetBuilder::new();
+    for pattern in &project.ai.editable {
+        let full_pattern = if project.path.as_str() == "." {
+            pattern.as_str().to_string()
+        } else {
+            format!("{}/{}", project.path, pattern.as_str())
+        };
+        if let Ok(glob) = Glob::new(&full_pattern) {
+            builder.add(glob);
+        }
+    }
+    builder.build().ok()
 }
 
 fn compile_globs<const N: usize>(patterns: [&str; N]) -> Result<GlobSet, RepoctlError> {
@@ -558,29 +871,6 @@ fn high_risk_iac_globs() -> Result<&'static GlobSet, RepoctlError> {
     compiled
         .as_ref()
         .map_err(|message| RepoctlError::Internal(message.clone()))
-}
-
-fn compile_generated_globs(snapshot: &RepoSnapshot) -> Result<GlobSet, RepoctlError> {
-    let mut builder = GlobSetBuilder::new();
-    let global = Glob::new("**/generated/**").map_err(|error| {
-        RepoctlError::Internal(format!("invalid built-in glob `**/generated/**`: {error}"))
-    })?;
-    builder.add(global);
-    for project in &snapshot.projects {
-        for pattern in &project.ai.do_not_edit {
-            let full_pattern = if project.path.as_str() == "." {
-                pattern.as_str().to_string()
-            } else {
-                format!("{}/{}", project.path, pattern.as_str())
-            };
-            if let Ok(glob) = Glob::new(&full_pattern) {
-                builder.add(glob);
-            }
-        }
-    }
-    builder
-        .build()
-        .map_err(|error| RepoctlError::Internal(format!("failed to build glob set: {error}")))
 }
 
 fn required_reviewers(snapshot: &RepoSnapshot, changed_file: &RepoRelativePath) -> Vec<String> {

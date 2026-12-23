@@ -345,6 +345,14 @@ struct RawRepoPolicies {
     #[serde(default)]
     generated_code: Option<RawGeneratedPolicy>,
     #[serde(default)]
+    package_privacy: Option<RawModePolicy>,
+    #[serde(default)]
+    dependency_drift: Option<RawModePolicy>,
+    #[serde(default)]
+    unowned_files: Option<RawModePolicy>,
+    #[serde(default)]
+    editable_scope: Option<RawModePolicy>,
+    #[serde(default)]
     prod_change: Option<RawProdChangePolicy>,
 }
 
@@ -628,6 +636,30 @@ impl RawRepoManifest {
                 .generated_code
                 .map_or(Ok(PolicyMode::Deny), |policy| {
                     parse_policy_mode(&policy.direct_edit)
+                })?,
+            package_privacy: self
+                .policies
+                .package_privacy
+                .map_or(Ok(PolicyMode::Warn), |policy| {
+                    parse_policy_mode(&policy.mode)
+                })?,
+            dependency_drift: self
+                .policies
+                .dependency_drift
+                .map_or(Ok(PolicyMode::Warn), |policy| {
+                    parse_policy_mode(&policy.mode)
+                })?,
+            unowned_files: self
+                .policies
+                .unowned_files
+                .map_or(Ok(PolicyMode::Warn), |policy| {
+                    parse_policy_mode(&policy.mode)
+                })?,
+            editable_scope: self
+                .policies
+                .editable_scope
+                .map_or(Ok(PolicyMode::Allow), |policy| {
+                    parse_policy_mode(&policy.mode)
                 })?,
             prod_change_required_owners: bounded_vec(
                 self.policies

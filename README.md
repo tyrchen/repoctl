@@ -9,9 +9,9 @@
 [![Rust 2024](https://img.shields.io/badge/Rust-2024%20Edition-orange.svg)](rust-toolchain.toml)
 [![Safety: forbid(unsafe_code)](https://img.shields.io/badge/unsafe-forbid-1b7a4e.svg)](crates/core/src/lib.rs)
 
-**One pure-Rust, zero-unsafe, graph-aware control plane for functional monorepos — unifying project boundaries, offline multi-language workspace discovery, lockfile-aware affected analysis, content-addressed task caching, syntax-aware code-size inspection, bounded repository adoption, CI matrices, proto/IaC/ops planning, and AI agent context behind a single `repoctl` CLI and typed Rust facade.**
+**One pure-Rust, zero-unsafe, graph-aware control plane for functional monorepos — unifying project boundaries, offline multi-language workspace discovery, lockfile-aware affected analysis, source-level boundary/safety guards, pre-edit authorization, cache-proved verification, content-addressed task caching, syntax-aware code-size inspection, bounded repository adoption, CI matrices, proto/IaC/ops planning, and AI agent context behind a single `repoctl` CLI and typed Rust facade.**
 
-`repoctl` keeps humans, CI pipelines, and coding agents aligned on one validated repository graph built from `repo.yaml` and per-project `project.yaml` manifests. It discovers Rust, TypeScript/Node, and Python dependencies completely offline, detects architectural boundary violations and circular project dependencies, attributes root lockfile changes (`Cargo.lock`, `pnpm-lock.yaml`, `uv.lock`) to exact owning projects, executes dependency-ordered tasks with a v2 content-addressed blob cache, and runs an 8-section parallel `doctor` hand-off gate in milliseconds.
+`repoctl` keeps humans, CI pipelines, and coding agents aligned on one validated repository graph built from `repo.yaml` and per-project `project.yaml` manifests. It discovers Rust, TypeScript/Node, and Python dependencies completely offline, enforces 11 manifest & graph policy rules (including cycles, package privacy, dependency drift, and editable scope), catches source-level cross-boundary imports, unsafe/panic/debug leftovers, and redacted secrets with `inspect guard`, gates edits before writes with `guard edit`, proves affected tasks passed for the current v2 BLAKE3 cache fingerprint with `verify`, and runs a 9-section parallel `doctor` hand-off gate in milliseconds.
 
 ---
 
@@ -21,18 +21,33 @@ All capabilities ship in a single Rust binary (`repoctl`) and typed Rust library
 
 | Area | Primary Commands | Key Capabilities |
 | :--- | :--- | :--- |
-| **Graph & Policy** | `graph validate`, `graph print`, `explain`, `lint-boundaries` | Parallel `project.yaml` discovery, offline Cargo/Node/Python workspace edge extraction, Mermaid export, cross-app/internal boundary rules, dangling task prerequisite validation, and Tarjan SCC **project dependency cycle detection** (`policy.dependency_cycle`) |
-| **Affected & Lockfiles** | `affected`, `pr summary` | Merge-base-aware Git diffing, reverse dependency propagation, risk flags (`core-infra`, `prod-iac`), reviewer routing, and **precise root lockfile/manifest attribution** for Cargo (`Cargo.toml`/`Cargo.lock`), pnpm (`pnpm-lock.yaml`/`pnpm-workspace.yaml`), and uv (`uv.lock`/`pyproject.toml`) with conservative repo-wide fallback |
-| **Tasks & Cache v2** | `run`, `cache status`, `cache prune` | Concurrency-bounded DAG scheduler, prerequisite artifact chaining, `--fail-fast` short-circuiting, per-command timing (`durationMillis`), and **v2 content-addressed binary blob cache** (`.repoctl/cache/blobs/<blake3>` + lightweight JSON metadata + orphan GC and size/age pruning) |
-| **Code-Size Inspection** | `inspect size` | Tree-sitter syntax-aware effective LOC checks for Rust, TypeScript/TSX, and Python (excluding comments and optional tests), path-scoped rule overrides, `--scope changed\|affected\|all`, and **`--top N` largest file/function leaderboard** |
-| **Doctor & AI Agents** | `doctor`, `context`, `skills` | 8-section parallel read-only health gate (`graph`, `affected`, `skills`, `hygiene`, `codegen`, `inspect-size`, `proto`, `iac`) with `--agent`, `--only`, and `--skip` filters, shared `CachingGitProvider`, project-scoped AI context packs, and committed or Clade-neutral skill generation (`AGENTS.md` + `.agents/skills` or `ai.skills: clade`) |
+| **Graph & Policy** | `graph validate`, `graph print`, `explain`, `lint-boundaries` | Parallel `project.yaml` discovery, offline Cargo/Node/Python workspace edge extraction, Mermaid export, configurable `deny\|warn\|allow` policy modes, **package privacy** (`publish = false` / `"private": true`), **dependency drift** (`depends_on` sync), **editable scope**, dangling prerequisite checks, and Tarjan SCC **cycle detection** |
+| **Affected & Lockfiles** | `affected`, `pr summary` | Merge-base-aware Git diffing, reverse dependency propagation, configurable `unowned_files` mode, risk flags (`core-infra`, `prod-iac`), reviewer routing, and **precise root lockfile/manifest attribution** for Cargo, pnpm, and uv with conservative repo-wide fallback |
+| **Tasks, Verify & Cache v2** | `run`, `verify`, `cache status`, `cache prune` | Concurrency-bounded DAG scheduler, prerequisite artifact chaining, `--fail-fast`, per-command timing, **v2 BLAKE3 binary blob cache**, and **`repoctl verify` (`--check-only`)** proving every affected task passed for the current input fingerprint |
+| **Code Inspection & Guards** | `inspect size`, `inspect guard`, `guard edit` | Tree-sitter Rust/TypeScript/Python code-size checks + `--top N` leaderboard; **source-level cross-boundary relative import guards**, Rust/TS/Python unsafe/panic/debug checks, redacted secret & host-path leak detection; and fast **`guard edit`** pre-edit authorization |
+| **Doctor & AI Agents** | `doctor`, `context`, `skills` | 9-section parallel read-only health gate (`graph`, `affected`, `skills`, `hygiene`, `codegen`, `inspect-size`, `guard`, `proto`, `iac`) with `--agent`, `--only`, and `--skip` filters, shared `CachingGitProvider`, project-scoped AI context packs, and clean `AGENTS.md` / Clade skills |
 | **CI, Adoption & Hygiene** | `ci matrix`, `ci workflow`, `ci run-step`, `adopt`, `hygiene` | Executable GitHub Actions matrix and workflow generation, bounded multi-repo migration (`adopt plan/apply/verify`) with dependency rewrites and lockfile refresh plans, and generated artifact hygiene cleanup |
 | **Proto, IaC & Ops** | `proto`, `iac`, `ops`, `provider` | Protobuf ownership/consumer lookup, real `buf breaking` integration, non-mutating Pulumi/Terraform/OpenTofu preview plans, operational session journals and manual-state reconciliation, and Pulumi provider capability gap inspection |
 | **Scaffolding & DX** | `init`, `new`, `template`, `completions` | Functional monorepo initialization, runnable `app` / `framework` / `foundation` / `tool` project scaffolding, built-in and local MiniJinja templates, and shell completion generation (`bash`, `zsh`, `fish`, `powershell`, `elvish`) |
 
 ---
 
-## What's New in v0.11.0
+## What's New in v0.12.0
+
+- **Manifest Guard Rails Completion**:
+  - Wired `PolicyMode` (`deny | warn | allow`) consistently into `PolicyEngine` (`cross_app_dependency`, `framework_internal_dependency`, `generated_code`, `package_privacy`, `dependency_drift`, `editable_scope`) and `affected` (`unowned_files`).
+  - Added `PackagePrivacyRule` (`policy.package_privacy`) to catch non-public Rust crates missing `publish = false` and non-public Node packages missing `"private": true`.
+  - Added `DependencyDriftRule` (`policy.undeclared_dependency`) to detect workspace-discovered cross-project dependencies missing from `project.yaml` `depends_on`.
+  - Added `EditableScopeRule` (`policy.outside_editable_scope`) to enforce `project.ai.editable` globs when enabled.
+- **Source-Level Boundary & Safety Guards (`repoctl inspect guard` + `doctor` `guard` section)**:
+  - Uses `tree-sitter` to catch TypeScript/TSX and Python relative imports crossing project boundaries (`guard.import.cross_app`, `guard.import.framework_internal`, `guard.import.foundation_internal`, `guard.import.layer_violation`).
+  - Diff-scoped AST safety/hygiene checks (excluding tests by default unless `--include-tests`): Rust `unsafe` blocks/fns, `.unwrap()`/`.expect()`/`todo!`/`unimplemented!`, `dbg!`/`println!`; TS `console.log`/`debugger`; Python bare `except:`/`breakpoint()`/`pdb.set_trace()`.
+  - High-confidence redacted secret detection (checked even in test/config files, never echoing raw tokens) and host absolute path leak detection (`/Users/...`, `/home/...`, `C:\Users\...`).
+- **Pre-Edit Authorization (`repoctl guard edit`) & Cache-Aware Verification (`repoctl verify`)**:
+  - `repoctl guard edit [--allow-project <p>...] [--allow-prod-iac] [--enforce-editable] <path...>` gives coding agents and pre-commit hooks a millisecond structural pre-write gate against generated files, prod IaC, out-of-scope projects, and non-editable paths.
+  - `repoctl verify [--check-only] [--tasks check,test] [--base ... --head ...]` proves every required affected task passed for the exact current BLAKE3 v2 cache fingerprint — either verifying existing cache proofs without running commands (`--check-only`) or reusing hits and executing only stale/missing tasks.
+
+### Highlights from v0.11.0
 
 - **High-Throughput Engine & Hot-Path Optimizations**:
   - Parallel `project.yaml` discovery (`RepoFileSystem::walk_named` via `ignore::WalkBuilder::build_parallel`) skipping heavy directories and parsing manifests concurrently with `rayon`.
@@ -99,11 +114,14 @@ repoctl new foundation identity --clients rust,typescript --proto company.identi
 ### Routine Validation, Affected Analysis & Task Execution
 
 ```bash
-# Routine agent/developer hand-off gate (parallel 8-section check)
+# Routine agent/developer hand-off gate (parallel 9-section check)
 repoctl doctor --agent
-repoctl doctor --only graph,skills,hygiene
+repoctl doctor --only graph,guard,skills,hygiene
 
-# Validate boundaries and detect circular dependencies
+# Fast pre-edit authorization before writing files
+repoctl guard edit --allow-project apps.catalog --enforce-editable apps/catalog/api/src/lib.rs
+
+# Validate boundaries, privacy, dependency drift, and circular dependencies
 repoctl graph validate
 repoctl graph print --diagram mermaid
 repoctl explain apps.catalog
@@ -111,12 +129,15 @@ repoctl explain apps.catalog
 # Compute affected projects (with Cargo/pnpm/uv lockfile attribution)
 repoctl affected --base origin/main --head HEAD --tasks check,test,build
 
-# Execute affected tasks with fail-fast and local content-addressed caching
+# Execute affected tasks or prove all required tasks pass via v2 cache fingerprints
 repoctl run check --affected --fail-fast --concurrency 4
+repoctl verify --base origin/main --head HEAD --tasks check,test
+repoctl verify --check-only --base origin/main --head HEAD --tasks check,test
 repoctl cache status
 repoctl cache prune --max-bytes 536870912 --dry-run
 
-# Inspect oversized source files/functions or rank the top 10 largest items
+# Inspect source guards (cross-boundary imports, unsafe/panic/debug, secrets) & code size
+repoctl inspect guard --scope changed --base origin/main --head HEAD --fail-on error
 repoctl inspect size --scope changed --base origin/main --head HEAD --fail-on warning
 repoctl inspect size --scope all --top 10
 ```
@@ -125,25 +146,27 @@ repoctl inspect size --scope all --top 10
 
 ## Complete CLI Reference
 
-All 23 top-level command groups support `--repo <path>` and `--format human|json|github-actions` where applicable:
+All 25 top-level command groups support `--repo <path>` and `--format human|json|github-actions` where applicable:
 
 | Command | Purpose |
 | :--- | :--- |
 | `repoctl init` | Initialize a functional monorepo skeleton (`repo.yaml`, `AGENTS.md`, skills, CI workflow). |
 | `repoctl new` | Scaffold runnable `app`, `framework`, `foundation`, or `tool` projects. |
 | `repoctl graph` | Validate (`metadata` / `structural` / `full`) or print (`human` / `json` / `mermaid`) the repository graph. |
-| `repoctl doctor` | Run 8-section parallel read-only health checks (`--agent`, `--only`, `--skip`). |
+| `repoctl doctor` | Run 9-section parallel read-only health checks (`--agent`, `--only`, `--skip`). |
 | `repoctl explain` | Explain a project or graph node, its ownership, areas, and connected edges. |
 | `repoctl lint-boundaries` | Check graph and path boundary policies. |
 | `repoctl affected` | Compute directly/transitively affected projects, workspaces, tasks, reviewers, risk flags, and Mermaid diagrams. |
 | `repoctl run` | Plan or execute manifest-defined DAG tasks (`--affected`, `--fail-fast`, `--no-cache`, `--concurrency`, `--dry-run`). |
+| `repoctl verify` | Prove every required affected task passes for the current v2 cache fingerprint (`--check-only`, `--tasks`, `--fail-fast`). |
+| `repoctl guard` | Pre-edit authorization guard (`guard edit --allow-project ... --enforce-editable --allow-prod-iac`). |
 | `repoctl cache` | Inspect (`status`) or evict (`prune --max-bytes / --max-age-days / --all / --dry-run`) the v2 local task cache. |
 | `repoctl ci` | Generate GitHub Actions workflows, affected CI matrices, or run scoped CI steps (`ci run-step`). |
 | `repoctl adopt` | Plan, apply, and verify bounded migrations of existing repositories (`plan`, `apply`, `verify`). |
 | `repoctl hygiene` | Detect and clean generated artifact leakage across the repository (`check`, `clean`). |
 | `repoctl template` | List and render built-in or local MiniJinja templates (`list`, `render`). |
 | `repoctl codegen` | Detect direct manual edits to generated code paths (`check`). |
-| `repoctl inspect` | Syntax-aware code-size inspection for Rust, TypeScript/TSX, and Python (`size --top N`). |
+| `repoctl inspect` | Tree-sitter code-size (`size --top N`) and source-level boundary/safety/secret guards (`guard`). |
 | `repoctl proto` | Query proto owners/consumers and run Buf compatibility checks (`owners`, `consumers`, `check`). |
 | `repoctl context` | Build bounded, project-scoped AI context packs (`--include-docs`, `--max-bytes`). |
 | `repoctl pr` | Build PR impact summaries combining affected projects, risks, and changed code-size findings (`summary`). |
@@ -183,6 +206,10 @@ policies:
   cross_app_dependency: { mode: deny }
   framework_internal_dependency: { mode: deny }
   generated_code: { direct_edit: deny }
+  package_privacy: { mode: warn }       # deny | warn | allow
+  dependency_drift: { mode: warn }      # deny | warn | allow
+  unowned_files: { mode: warn }         # deny | warn | allow
+  editable_scope: { mode: allow }       # deny | warn | allow
   prod_change:
     required_owners: ["@platform", "@security"]
 ```
@@ -222,12 +249,12 @@ repoctl/
 ├── crates/
 │   ├── core/             # Infrastructure-neutral domain models, diagnostics, YAML parser & ports
 │   ├── repoctl-engine/   # Parallel discovery, offline Cargo/Node/Python inspectors, graph builder & policy rules
-│   ├── repoctl-runner/   # Affected engine, Cargo/pnpm/uv lockfile attribution, DAG runner, v2 blob cache, CI/Ops
-│   ├── repoctl-inspect/  # Tree-sitter syntax-aware Rust/TS/Python code-size inspector & top-N ranker
+│   ├── repoctl-runner/   # Affected engine, Cargo/pnpm/uv lockfile attribution, DAG runner, verify & v2 blob cache
+│   ├── repoctl-inspect/  # Tree-sitter Rust/TS/Python code-size inspector, top-N ranker & source safety guards
 │   ├── repoctl-scaffold/ # Repo init, project scaffolding, MiniJinja template engine & skill sync
-│   └── repoctl/          # Public typed facade (`Repoctl`), parallel `doctor`, adoption & hygiene orchestration
+│   └── repoctl/          # Public typed facade (`Repoctl`), parallel 9-section `doctor`, `guard edit`, adoption & hygiene
 └── apps/
-    └── repoctl-cli/      # Single `repoctl` binary (23 command groups, interactive prompts, shell completions)
+    └── repoctl-cli/      # Single `repoctl` binary (25 command groups, interactive prompts, shell completions)
 ```
 
 ---

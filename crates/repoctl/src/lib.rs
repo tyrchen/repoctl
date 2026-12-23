@@ -391,6 +391,125 @@ impl Repoctl {
         self.inspector.inspect_size(&request)
     }
 
+    /// Runs source-level cross-boundary import and safety guard inspection.
+    pub fn inspect_code_guard(
+        &self,
+        request: CodeGuardRequest,
+    ) -> Result<CodeGuardReport, RepoctlError> {
+        self.inspector.inspect_guard(&request)
+    }
+
+    /// Checks whether candidate file paths are safe and authorized to edit before writing.
+    pub fn guard_edit(&self, request: GuardEditRequest) -> Result<GuardEditReport, RepoctlError> {
+        let snapshot = structural_discovery().discover(&DiscoverRequest { repo: request.repo })?;
+        let generated = repoctl_engine::compile_generated_globs(&snapshot)?;
+        let mut decisions = Vec::with_capacity(request.paths.len());
+        let mut diagnostics = Vec::new();
+
+        for path in request.paths {
+            let owner = snapshot
+                .projects
+                .iter()
+                .filter(|project| project.contains_path(&path))
+                .max_by_key(|project| project.path.as_str().len());
+            let mut reasons = Vec::new();
+
+            if generated.is_match(path.as_str()) {
+                reasons.push(
+                    Diagnostic::error(
+                        "guard.edit.do_not_edit",
+                        format!("`{path}` matches a generated or do-not-edit path"),
+                    )
+                    .with_path(path.as_str())
+                    .with_help(
+                        "edit the source schema or generator input instead of generated output",
+                    ),
+                );
+            }
+
+            if !request.allow_prod_iac && repoctl_engine::is_high_risk_iac_path(&path)? {
+                reasons.push(
+                    Diagnostic::error(
+                        "guard.edit.prod_iac",
+                        format!("`{path}` targets production IaC or core-infra"),
+                    )
+                    .with_path(path.as_str())
+                    .with_help(
+                        "pass --allow-prod-iac only when production infrastructure changes are \
+                         explicitly authorized",
+                    ),
+                );
+            }
+
+            if !request.allow_projects.is_empty()
+                && owner.is_none_or(|project| !request.allow_projects.contains(&project.name))
+            {
+                let owner_desc = owner.map_or_else(
+                    || "unowned path".to_string(),
+                    |project| format!("project `{}`", project.name),
+                );
+                let allowed_list = request
+                    .allow_projects
+                    .iter()
+                    .map(ProjectName::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut diagnostic = Diagnostic::error(
+                    "guard.edit.out_of_scope",
+                    format!("`{path}` ({owner_desc}) is outside the authorized project scope"),
+                )
+                .with_path(path.as_str())
+                .with_help(format!("authorized projects: {allowed_list}"));
+                if let Some(project) = owner {
+                    diagnostic = diagnostic.with_project(project.name.as_str());
+                }
+                reasons.push(diagnostic);
+            }
+
+            if request.enforce_editable
+                && let Some(project) = owner
+                && let Some(editable) = repoctl_engine::compile_project_editable_globs(project)
+                && !editable.is_match(path.as_str())
+            {
+                reasons.push(
+                    Diagnostic::error(
+                        "guard.edit.not_editable",
+                        format!(
+                            "`{path}` is outside project `{}`'s `ai.editable` scope",
+                            project.name
+                        ),
+                    )
+                    .with_project(project.name.as_str())
+                    .with_path(path.as_str())
+                    .with_help(
+                        "edit a path matched by `ai.editable` or update the project manifest",
+                    ),
+                );
+            }
+
+            let allowed = reasons.is_empty();
+            diagnostics.extend(reasons.iter().cloned());
+            decisions.push(GuardEditDecision {
+                path,
+                allowed,
+                owner_project: owner.map(|project| project.name.clone()),
+                reasons,
+            });
+        }
+
+        Ok(GuardEditReport {
+            allowed: diagnostics.is_empty(),
+            decisions,
+            diagnostics,
+        })
+    }
+
+    /// Verifies that every required affected or targeted task passes for the current cache
+    /// fingerprint.
+    pub fn verify(&self, request: VerifyRequest) -> Result<VerifyReport, RepoctlError> {
+        self.runner.verify(&request)
+    }
+
     /// Builds a PR summary.
     pub fn pr_summary(&self, request: PrSummaryRequest) -> Result<PrSummary, RepoctlError> {
         let mut summary = self.runner.pr_summary(&request)?;
@@ -619,6 +738,13 @@ impl Repoctl {
                         let changed_files = changed_files.clone();
                         move || self.doctor_inspect_size_section(repo, base, head, changed_files)
                     }),
+                    "guard" => scope.spawn({
+                        let repo = repo.clone();
+                        let base = base.clone();
+                        let head = head.clone();
+                        let changed_files = changed_files.clone();
+                        move || self.doctor_guard_section(repo, base, head, changed_files)
+                    }),
                     "proto" => scope.spawn({
                         let repo = repo.clone();
                         let base = base.clone();
@@ -792,6 +918,63 @@ impl Repoctl {
         )
     }
 
+    fn doctor_guard_section(
+        &self,
+        repo: Option<PathBuf>,
+        base: Option<String>,
+        head: Option<String>,
+        changed_files: Vec<RepoRelativePath>,
+    ) -> DoctorSection {
+        let has_change_scope = !changed_files.is_empty() || (base.is_some() && head.is_some());
+        if !has_change_scope {
+            return DoctorSection {
+                name: "guard".to_string(),
+                status: DoctorStatus::Ok,
+                summary: "skipped; pass --base/--head or --changed-file to run source guards"
+                    .to_string(),
+                diagnostics: Vec::new(),
+            };
+        }
+        doctor_section(
+            "guard",
+            self.inspect_code_guard(CodeGuardRequest {
+                repo,
+                scope: CodeSizeScope::Changed,
+                base,
+                head,
+                changed_files,
+                languages: Vec::new(),
+                include_tests: false,
+                fail_on: InspectionFailOn::Never,
+            })
+            .map(|report| {
+                let finding_count = report.findings.len();
+                let mut diagnostics = report.diagnostics;
+                diagnostics.extend(report.findings.into_iter().map(|finding| {
+                    let message = format!("line {}: {}", finding.line.get(), finding.message);
+                    let mut diagnostic = match finding.severity {
+                        Severity::Error => Diagnostic::error(finding.rule, message),
+                        Severity::Warning => Diagnostic::warning(finding.rule, message),
+                        Severity::Info => {
+                            let mut info = Diagnostic::warning(finding.rule, message);
+                            info.severity = Severity::Info;
+                            info
+                        }
+                    }
+                    .with_path(finding.path.to_string());
+                    if let Some(project) = finding.project {
+                        diagnostic = diagnostic.with_project(project.as_str());
+                    }
+                    if let Some(help) = finding.help {
+                        diagnostic = diagnostic.with_help(help);
+                    }
+                    diagnostic
+                }));
+                (diagnostics, format!("{finding_count} findings"))
+            }),
+        )
+    }
+
     fn doctor_proto_section(
         &self,
         repo: Option<PathBuf>,
@@ -939,13 +1122,14 @@ fn structural_discovery() -> DiscoveryService {
     )
 }
 
-const DOCTOR_SECTIONS: [&str; 8] = [
+const DOCTOR_SECTIONS: [&str; 9] = [
     "graph",
     "affected",
     "skills",
     "hygiene",
     "codegen",
     "inspect-size",
+    "guard",
     "proto",
     "iac",
 ];
@@ -1275,6 +1459,7 @@ mod tests {
                 "hygiene",
                 "codegen",
                 "inspect-size",
+                "guard",
                 "proto",
                 "iac",
             ]
