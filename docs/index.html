@@ -114,10 +114,12 @@
         font-size: 0.86em;
         padding: 2px 7px;
         border-radius: 6px;
+        color: var(--ink);
         background: var(--card-soft);
         border: 1px solid var(--border);
+        white-space: nowrap;
       }
-      pre code { padding: 0; background: transparent; border: none; font-size: inherit; }
+      pre code { padding: 0; background: transparent; border: none; font-size: inherit; color: inherit; white-space: pre; }
       a { color: var(--blue); text-decoration: none; }
       a:hover { text-decoration: underline; }
 
@@ -440,6 +442,12 @@
         text-wrap: balance;
       }
       .keynote-stage .stage-head p { color: #a1a1a6; }
+      .keynote-stage code {
+        background: rgba(255, 255, 255, 0.1);
+        border-color: rgba(255, 255, 255, 0.14);
+        color: #f5f5f7;
+      }
+      .keynote-stage a { color: #4da3ff; }
 
       .bento-grid {
         display: grid;
@@ -483,7 +491,7 @@
         font-variant-numeric: tabular-nums;
         margin-bottom: 14px;
       }
-      .bento-stat.sm { font-size: clamp(2.25rem, 3.6vw, 3.35rem); }
+      .bento-stat.sm { font-size: clamp(1.95rem, 2.8vw, 2.75rem); white-space: nowrap; }
       .grad-emerald {
         background: linear-gradient(125deg, #7ef0b5 0%, #34c77b 55%, #1d9a5b 100%);
         -webkit-background-clip: text;
@@ -1081,7 +1089,7 @@
                 <div class="bento-stat grad-ember">BLAKE3</div>
                 <h3 class="bento-title" data-i18n="b2_t">Deduplicated binary blobs + CLI pruning.</h3>
                 <p class="bento-desc" data-i18n="b2_d">
-                  Task outputs live as atomic binary blobs under <code>.repoctl/cache/blobs/</code> with lightweight JSON metadata, dependency-scoped input hashing, memoized runtime probes, and <code>repoctl cache status / prune</code>.
+                  Task outputs live as atomic binary blobs under <code>.repoctl/cache/blobs/</code> with lightweight JSON metadata, dependency-scoped input hashing, memoized runtime probes, and <code>repoctl cache status</code> / <code>prune</code>.
                 </p>
               </div>
             </article>
@@ -1311,8 +1319,8 @@
                   <line x1="515" y1="92" x2="710" y2="156" stroke="var(--emerald)" stroke-width="1.8" marker-end="url(#arr-ok)" />
 
                   <!-- Cycle check badge -->
-                  <rect x="303" y="114" width="118" height="24" rx="12" fill="var(--accent-soft)" />
-                  <text x="362" y="130" text-anchor="middle" fill="var(--accent)" font-size="11" font-weight="650" data-i18n-svg="svg_scc_badge">Tarjan SCC: 0 Cycles</text>
+                  <rect x="708" y="114" width="168" height="24" rx="12" fill="var(--accent-soft)" />
+                  <text x="792" y="130" text-anchor="middle" fill="var(--accent)" font-size="11" font-weight="650" data-i18n-svg="svg_scc_badge">Tarjan SCC: 0 Cycles</text>
                 </svg>
               </div>
               <div class="chart-foot" data-i18n="g_svg_foot">
@@ -1956,7 +1964,7 @@ workspaces:
         b1_bar2_v: "100% 全仓项目重建",
         b2_k: "v2 内容寻址任务缓存",
         b2_t: "BLAKE3 去重二进制 Blob + 命令行清理。",
-        b2_d: "产物以原始二进制形式原子写入 <code>.repoctl/cache/blobs/</code>，元数据极度轻量，配合依赖子树扫描、探针记忆化与 <code>repoctl cache status / prune</code>。",
+        b2_d: "产物以原始二进制形式原子写入 <code>.repoctl/cache/blobs/</code>，元数据极度轻量，配合依赖子树扫描、探针记忆化与 <code>repoctl cache status</code> / <code>prune</code>。",
         b3_k: "并行健康体检门禁",
         b3_t: "一条 <code>doctor --agent</code> 完成交付前把关。",
         b3_d: "共享同一份 <code>RepoSnapshot</code> 与 <code>CachingGitProvider</code> 并行跑完 8 项只读检查，支持 <code>--only</code> 与 <code>--skip</code> 按需裁剪。",
